@@ -1,0 +1,948 @@
+#!/usr/bin/env bash
+# Miles GRPO LoRA rank-16 runner for GLM-4.7-Flash on the PIE C++ task.
+
+set -euo pipefail
+
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &>/dev/null && pwd)"
+MILES_ROOT="${MILES_ROOT:-/root/miles}"
+PYTHON_BIN="${MILES_PYTHON:-python3}"
+MODEL_ARGS_FILE="${MILES_MODEL_ARGS_FILE:-glm4.7-flash.sh}"
+MODEL_ARGS_PATH="${MILES_MODEL_ARGS_PATH:-${MILES_ROOT}/scripts/models/${MODEL_ARGS_FILE}}"
+
+RUN_ID="${MILES_RUN_ID:-glm47_h100_pie_cpp_lora_r16_$(date +%Y%m%d_%H%M%S)}"
+STAGE_STARTED_AT="${SECONDS}"
+RUN_ROOT="${MILES_RUN_ROOT:-${REPO_ROOT}/.glm47-posttraining/miles/glm47-h100-cpp-perf/runs/${RUN_ID}}"
+DATA_DIR="${MILES_CPP_DATA_DIR:-${RUN_ROOT}/data}"
+TASKS_DIR="${MILES_CPP_TASKS_DIR:-${REPO_ROOT}/.glm47-posttraining/data/tasks-small}"
+DATA_BUILD_MODULE="${MILES_DATA_BUILD_MODULE:-glm47_posttraining.integrations.miles_cpp_perf}"
+CUSTOM_RM_PATH="${MILES_CUSTOM_RM_PATH:-glm47_posttraining.integrations.miles_cpp_perf.reward_func}"
+REWARD_PREFLIGHT_MODULE="${MILES_REWARD_PREFLIGHT_MODULE:-}"
+GRPO_PROMPT_DATA="${MILES_GRPO_PROMPT_DATA:-${DATA_DIR}/grpo/train.jsonl}"
+EXPECTED_PROMPT_ROWS="${MILES_EXPECTED_PROMPT_ROWS:-}"
+EXPECTED_DATASET_KIND="${MILES_EXPECTED_DATASET_KIND:-}"
+EVAL_NAME="${MILES_EVAL_NAME:-pie_cpp}"
+TRAIN_LIMIT="${MILES_CPP_TRAIN_LIMIT:-}"
+EVAL_LIMIT="${MILES_CPP_EVAL_LIMIT:-}"
+TASK_SPLIT_FILE="${MILES_CPP_TASK_SPLIT_FILE:-}"
+EVAL_SPLITS="${MILES_CPP_EVAL_SPLITS:-validation,test}"
+SORT_BY_SIZE="${MILES_CPP_SORT_BY_SIZE:-1}"
+FILTER_TRAIN_ORACLE_FULL_MARKS="${MILES_CPP_FILTER_TRAIN_ORACLE_FULL_MARKS:-0}"
+ORACLE_FILTER_WORKERS="${MILES_CPP_ORACLE_FILTER_WORKERS:-8}"
+
+HF_CHECKPOINT="${MILES_HF_CHECKPOINT:-/root/models/GLM-4.7-Flash}"
+REF_LOAD_DIR="${MILES_REF_LOAD_DIR:-${HF_CHECKPOINT}_torch_dist_tp4_pp1_ep8}"
+SAVE_DIR="${MILES_SAVE_DIR:-${RUN_ROOT}/checkpoints/grpo_lora_r16}"
+
+GPUS_PER_NODE="${MILES_GPUS_PER_NODE:-8}"
+TP_SIZE="${MILES_TENSOR_MODEL_PARALLEL_SIZE:-4}"
+PP_SIZE="${MILES_PIPELINE_MODEL_PARALLEL_SIZE:-1}"
+CP_SIZE="${MILES_CONTEXT_PARALLEL_SIZE:-1}"
+EP_SIZE="${MILES_EXPERT_MODEL_PARALLEL_SIZE:-8}"
+ETP_SIZE="${MILES_EXPERT_TENSOR_PARALLEL_SIZE:-1}"
+
+native_owner_count() {
+  local tp="$1"
+  local ep="$2"
+  local world="$3"
+  local a b remainder period value
+  for value in "${tp}" "${ep}" "${world}"; do
+    if ! [[ "${value}" =~ ^[1-9][0-9]*$ ]]; then
+      echo "parallel sizes must be positive integers, got: ${value}" >&2
+      return 2
+    fi
+  done
+  if [ "${ep}" -eq 1 ]; then
+    echo "${tp}"
+    return
+  fi
+  a="${tp}"
+  b="${ep}"
+  while [ "${b}" -ne 0 ]; do
+    remainder=$((a % b))
+    a="${b}"
+    b="${remainder}"
+  done
+  period=$((tp / a * ep))
+  if [ "${world}" -lt "${period}" ]; then
+    echo "${world}"
+  else
+    echo "${period}"
+  fi
+}
+
+COMPUTED_NATIVE_SHARDS="$(native_owner_count "${TP_SIZE}" "${EP_SIZE}" "${GPUS_PER_NODE}")"
+if [ -n "${MILES_EXPECTED_NATIVE_SHARDS:-}" ] && \
+   [ "${MILES_EXPECTED_NATIVE_SHARDS}" != "${COMPUTED_NATIVE_SHARDS}" ]; then
+  echo "MILES_EXPECTED_NATIVE_SHARDS does not match the configured TP/EP owners" >&2
+  exit 2
+fi
+EXPECTED_NATIVE_SHARDS="${COMPUTED_NATIVE_SHARDS}"
+MOE_TOKEN_DISPATCHER_TYPE="${MILES_MOE_TOKEN_DISPATCHER_TYPE:-}"
+MOE_ENABLE_DEEPEP="${MILES_MOE_ENABLE_DEEPEP:-0}"
+RECOMPUTE_GRANULARITY="${MILES_RECOMPUTE_GRANULARITY:-selective}"
+ATTENTION_BACKEND="${MILES_ATTENTION_BACKEND:-flash}"
+SEQ_LENGTH="${MILES_SEQ_LENGTH:-4096}"
+MAX_TOKENS_PER_GPU="${MILES_MAX_TOKENS_PER_GPU:-16384}"
+MICRO_BATCH_SIZE="${MILES_MICRO_BATCH_SIZE:-1}"
+USE_DYNAMIC_BATCH_SIZE="${MILES_USE_DYNAMIC_BATCH_SIZE:-1}"
+BALANCE_DATA="${MILES_BALANCE_DATA:-1}"
+
+NUM_ROLLOUT="${MILES_NUM_ROLLOUT:-100}"
+ROLLOUT_BATCH_SIZE="${MILES_ROLLOUT_BATCH_SIZE:-32}"
+N_SAMPLES_PER_PROMPT="${MILES_N_SAMPLES_PER_PROMPT:-8}"
+GLOBAL_BATCH_SIZE="${MILES_GLOBAL_BATCH_SIZE:-256}"
+GRPO_ROLLOUT_SHUFFLE="${MILES_GRPO_ROLLOUT_SHUFFLE:-1}"
+ROLLOUT_MAX_RESPONSE_LEN="${MILES_ROLLOUT_MAX_RESPONSE_LEN:-1024}"
+ROLLOUT_MAX_PROMPT_LEN="${MILES_ROLLOUT_MAX_PROMPT_LEN:-2048}"
+ROLLOUT_TEMPERATURE="${MILES_ROLLOUT_TEMPERATURE:-1.0}"
+ROLLOUT_SKIP_SPECIAL_TOKENS="${MILES_ROLLOUT_SKIP_SPECIAL_TOKENS:-0}"
+ROLLOUT_STOP_TOKEN_IDS="${MILES_ROLLOUT_STOP_TOKEN_IDS:-}"
+ROLLOUT_SAMPLE_FILTER_PATH="${MILES_ROLLOUT_SAMPLE_FILTER_PATH:-}"
+read -r -a ROLLOUT_STOP_TOKEN_ID_ARGS <<< "${ROLLOUT_STOP_TOKEN_IDS}"
+APPLY_CHAT_TEMPLATE_KWARGS="${MILES_APPLY_CHAT_TEMPLATE_KWARGS:-}"
+TRAIN_MODULE="${MILES_TRAIN_MODULE:-}"
+EVAL_INTERVAL="${MILES_EVAL_INTERVAL:-1}"
+EVAL_N_SAMPLES_PER_PROMPT="${MILES_EVAL_N_SAMPLES_PER_PROMPT:-1}"
+EVAL_MAX_RESPONSE_LEN="${MILES_EVAL_MAX_RESPONSE_LEN:-1536}"
+EVAL_PROMPT_DATA="${MILES_EVAL_PROMPT_DATA:-}"
+KL_LOSS_COEF="${MILES_KL_LOSS_COEF:-0.00}"
+GRPO_ADVANTAGE_POLICY="${MILES_GRPO_ADVANTAGE_POLICY:-legacy-unbound}"
+REWARDS_NORMALIZATION="${MILES_REWARDS_NORMALIZATION:-1}"
+GRPO_STD_NORMALIZATION="${MILES_GRPO_STD_NORMALIZATION:-1}"
+NORMALIZE_ADVANTAGES="${MILES_NORMALIZE_ADVANTAGES:-0}"
+
+for boolean_value in \
+  "${REWARDS_NORMALIZATION}" \
+  "${GRPO_STD_NORMALIZATION}" \
+  "${NORMALIZE_ADVANTAGES}"; do
+  if [ "${boolean_value}" != "0" ] && [ "${boolean_value}" != "1" ]; then
+    echo "GRPO normalization controls must be 0 or 1, got: ${boolean_value}" >&2
+    exit 2
+  fi
+done
+
+LORA_RANK="${MILES_LORA_RANK:-16}"
+LORA_ALPHA="${MILES_LORA_ALPHA:-32}"
+LORA_TARGET_MODULES="${MILES_LORA_TARGET_MODULES:-q_a_proj,kv_a_proj_with_mqa,o_proj,gate_proj,up_proj,down_proj}"
+SGLANG_LORA_TARGET_MODULES="${MILES_SGLANG_LORA_TARGET_MODULES:-${LORA_TARGET_MODULES}}"
+read -r -a SGLANG_LORA_TARGET_MODULE_ARGS <<< "${SGLANG_LORA_TARGET_MODULES//,/ }"
+EXPERTS_SHARED_OUTER_LORAS="${MILES_EXPERTS_SHARED_OUTER_LORAS:-1}"
+LORA_BASE_CPU_BACKUP="${MILES_LORA_BASE_CPU_BACKUP:-0}"
+NO_GRADIENT_ACCUMULATION_FUSION="${MILES_NO_GRADIENT_ACCUMULATION_FUSION:-0}"
+CUDA_DEVICE_MAX_CONNECTIONS="${MILES_CUDA_DEVICE_MAX_CONNECTIONS:-1}"
+SGLANG_LORA_USE_VIRTUAL_EXPERTS="${MILES_SGLANG_LORA_USE_VIRTUAL_EXPERTS:-1}"
+SGLANG_MEM_FRACTION_STATIC="${MILES_SGLANG_MEM_FRACTION_STATIC:-0.25}"
+SGLANG_SERVER_CONCURRENCY="${MILES_SGLANG_SERVER_CONCURRENCY:-512}"
+SGLANG_CUDA_GRAPH_MAX_BS="${MILES_SGLANG_CUDA_GRAPH_MAX_BS:-4}"
+SGLANG_MAX_RUNNING_REQUESTS="${MILES_SGLANG_MAX_RUNNING_REQUESTS:-}"
+SGLANG_DP_SIZE="${MILES_SGLANG_DP_SIZE:-${GPUS_PER_NODE}}"
+SGLANG_ENABLE_DP_ATTENTION="${MILES_SGLANG_ENABLE_DP_ATTENTION:-0}"
+SGLANG_ENABLE_DP_LM_HEAD="${MILES_SGLANG_ENABLE_DP_LM_HEAD:-0}"
+SGLANG_MOE_DENSE_TP_SIZE="${MILES_SGLANG_MOE_DENSE_TP_SIZE:-}"
+SGLANG_SPECULATIVE="${MILES_SGLANG_SPECULATIVE:-0}"
+SGLANG_SPECULATIVE_NUM_STEPS="${MILES_SGLANG_SPECULATIVE_NUM_STEPS:-3}"
+SGLANG_SPECULATIVE_EAGLE_TOPK="${MILES_SGLANG_SPECULATIVE_EAGLE_TOPK:-1}"
+SGLANG_SPECULATIVE_NUM_DRAFT_TOKENS="${MILES_SGLANG_SPECULATIVE_NUM_DRAFT_TOKENS:-4}"
+SGLANG_DISABLE_CUSTOM_ALL_REDUCE="${MILES_SGLANG_DISABLE_CUSTOM_ALL_REDUCE:-0}"
+SGLANG_ATTENTION_BACKEND="${MILES_SGLANG_ATTENTION_BACKEND:-}"
+
+WANDB_PROJECT="${MILES_WANDB_PROJECT:-miles-glm47-h100-cpp-perf}"
+WANDB_GROUP="${MILES_WANDB_GROUP:-glm47-h100-pie-cpp-lora-r16}"
+WANDB_RUN_ID="${MILES_WANDB_RUN_ID:-${RUN_ID}}"
+WANDB_JOB_TYPE="${MILES_WANDB_JOB_TYPE:-${WANDB_JOB_TYPE:-grpo}}"
+EXPERIMENT_ID="${GLM47_EXPERIMENT_ID:-${WANDB_GROUP}}"
+GRPO_CONTINUATION_MODE="${MILES_GRPO_CONTINUATION_MODE:-none}"
+GRPO_PARENT_RUN_ID="${MILES_GRPO_PARENT_RUN_ID:-none}"
+GRPO_PARENT_ITERATION="${MILES_GRPO_PARENT_ITERATION:-none}"
+GRPO_PARENT_ADAPTER_SHA256="${MILES_GRPO_PARENT_ADAPTER_SHA256:-none}"
+NATIVE_RECONSTRUCTION_MANIFEST_PATH="${MILES_NATIVE_RECONSTRUCTION_MANIFEST_PATH:-none}"
+EXPECTED_NATIVE_RECONSTRUCTION_MANIFEST_SHA256="${MILES_EXPECTED_NATIVE_RECONSTRUCTION_MANIFEST_SHA256:-none}"
+ADMISSION_STATUS="${GLM47_ADMISSION_STATUS:-UNSPECIFIED}"
+CHARM_ELIGIBLE="${GLM47_CHARM_ELIGIBLE:-UNSPECIFIED}"
+CHECKPOINT_DISPOSITION="${GLM47_CHECKPOINT_DISPOSITION:-UNSPECIFIED}"
+RETROACTIVE_ADMISSION_ALLOWED="${GLM47_RETROACTIVE_ADMISSION_ALLOWED:-0}"
+
+case "${CHECKPOINT_DISPOSITION}" in
+  QUARANTINE_ONLY)
+    if [ "${ADMISSION_STATUS}" != "NOT_COMPLETED" ] || \
+       [ "${CHARM_ELIGIBLE}" != "0" ] || \
+       [ "${RETROACTIVE_ADMISSION_ALLOWED}" != "0" ] || \
+       { [[ "${RUN_ID}" != unadmitted-r2-* ]] && \
+         [[ "${RUN_ID}" != unadmitted-r3-smoke-* ]] && \
+         [[ "${RUN_ID}" != unadmitted-r3-full-* ]] && \
+         [[ "${RUN_ID}" != unadmitted-r4-smoke-* ]] && \
+         [[ "${RUN_ID}" != unadmitted-r4-full-* ]] && \
+         [[ "${RUN_ID}" != unadmitted-r5-smoke-* ]] && \
+         [[ "${RUN_ID}" != unadmitted-r5-full-* ]] && \
+         [[ "${RUN_ID}" != unadmitted-r6-v2-smoke-* ]] && \
+         [[ "${RUN_ID}" != unadmitted-r6-v2-four-topic40-* ]] && \
+         [[ "${RUN_ID}" != unadmitted-r6-v2-full-* ]] && \
+         [[ "${RUN_ID}" != unadmitted-r8-r87-* ]]; }; then
+      echo "quarantine-only runs require unadmitted status, zero CHARM eligibility, no retroactive admission, and a bound unadmitted run ID" >&2
+      exit 2
+    fi
+    ;;
+  GATED|UNSPECIFIED) ;;
+  *)
+    echo "unsupported checkpoint disposition: ${CHECKPOINT_DISPOSITION}" >&2
+    exit 2
+    ;;
+esac
+
+case "${GRPO_CONTINUATION_MODE}" in
+  none)
+    if [ "${GRPO_PARENT_RUN_ID}" != "none" ] || \
+       [ "${GRPO_PARENT_ITERATION}" != "none" ] || \
+       [ "${GRPO_PARENT_ADAPTER_SHA256}" != "none" ]; then
+      echo "GRPO parent provenance requires a non-none continuation mode" >&2
+      exit 2
+    fi
+    ;;
+  weights_only_fresh_optimizer)
+    if [ -z "${MILES_LORA_ADAPTER_PATH:-}" ] || \
+       [ "${GRPO_PARENT_RUN_ID}" = "none" ] || \
+       ! [[ "${GRPO_PARENT_ITERATION}" =~ ^[0-9]+$ ]] || \
+       ! [[ "${GRPO_PARENT_ADAPTER_SHA256}" =~ ^[[:xdigit:]]{64}$ ]]; then
+      echo "weights-only continuation requires an adapter, parent run, iteration, and SHA-256" >&2
+      exit 2
+    fi
+    if [ "${GRPO_PARENT_ADAPTER_SHA256}" != "${MILES_EXPECTED_SOURCE_ADAPTER_SHA256:-}" ]; then
+      echo "continuation parent SHA-256 must equal the bound source-adapter SHA-256" >&2
+      exit 2
+    fi
+    if [ "${NATIVE_RECONSTRUCTION_MANIFEST_PATH}" = "none" ] || \
+       ! [[ "${EXPECTED_NATIVE_RECONSTRUCTION_MANIFEST_SHA256}" =~ ^[[:xdigit:]]{64}$ ]]; then
+      echo "weights-only continuation requires a pinned native reconstruction manifest" >&2
+      exit 2
+    fi
+    ;;
+  *)
+    echo "Unsupported MILES_GRPO_CONTINUATION_MODE: ${GRPO_CONTINUATION_MODE}" >&2
+    exit 2
+    ;;
+esac
+
+STAGE_ROOT="${RUN_ROOT}/grpo_lora_r16"
+LOG_FILE="${STAGE_ROOT}/run.log"
+VRAM_LOG="${STAGE_ROOT}/vram_usage.csv"
+VRAM_PEAK_FILE="${STAGE_ROOT}/vram_peak.txt"
+RUN_RECEIPT="${STAGE_ROOT}/run_receipt.txt"
+TRAINING_GATE="${STAGE_ROOT}/grpo_training_gate.json"
+PROMPT_PREFLIGHT_RECEIPT="${STAGE_ROOT}/prompt_preflight.json"
+ROLLOUT_DUMP_TEMPLATE="${RUN_ROOT}/rollout_dumps/grpo_{rollout_id}.pt"
+
+mkdir -p "${STAGE_ROOT}" "${RUN_ROOT}/rollout_dumps" "${SAVE_DIR}"
+exec > >(tee -a "${LOG_FILE}") 2>&1
+
+echo "run_id=${RUN_ID}"
+echo "run_root=${RUN_ROOT}"
+echo "tasks_dir=${TASKS_DIR}"
+echo "data_build_module=${DATA_BUILD_MODULE}"
+echo "custom_rm_path=${CUSTOM_RM_PATH}"
+echo "expected_dataset_kind=${EXPECTED_DATASET_KIND}"
+echo "eval_name=${EVAL_NAME}"
+echo "hf_checkpoint=${HF_CHECKPOINT}"
+echo "model_args_path=${MODEL_ARGS_PATH}"
+echo "ref_load=${REF_LOAD_DIR}"
+echo "save_dir=${SAVE_DIR}"
+echo "seq_length=${SEQ_LENGTH}"
+echo "rollout_max_response_len=${ROLLOUT_MAX_RESPONSE_LEN}"
+echo "rollout_max_prompt_len=${ROLLOUT_MAX_PROMPT_LEN}"
+echo "eval_max_response_len=${EVAL_MAX_RESPONSE_LEN}"
+
+if [ ! -d "${MILES_ROOT}" ]; then
+  echo "Missing Miles root: ${MILES_ROOT}" >&2
+  exit 2
+fi
+if [ ! -f "${HF_CHECKPOINT}/config.json" ]; then
+  echo "Missing HF checkpoint: ${HF_CHECKPOINT}" >&2
+  exit 2
+fi
+if [ ! -f "${REF_LOAD_DIR}/latest_checkpointed_iteration.txt" ]; then
+  echo "Missing Megatron checkpoint: ${REF_LOAD_DIR}" >&2
+  exit 2
+fi
+if [ ! -f "${MODEL_ARGS_PATH}" ]; then
+  echo "Missing model args: ${MODEL_ARGS_PATH}" >&2
+  exit 2
+fi
+# Validate the selected C++ reward backend.
+if [ "${GLM47_CPP_SANDBOX_BACKEND:-docker}" != "local" ]; then
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Missing docker CLI inside container. Mount it with -v /usr/bin/docker:/usr/bin/docker:ro." >&2
+    exit 2
+  fi
+  if ! docker image inspect "${GLM47_CPP_SANDBOX_IMAGE:-glm47-cpp-perf:latest}" >/dev/null 2>&1; then
+    echo "Missing PIE C++ sandbox image: ${GLM47_CPP_SANDBOX_IMAGE:-glm47-cpp-perf:latest}" >&2
+    exit 2
+  fi
+fi
+# Local backend needs a working compiler toolchain instead.
+if [ "${GLM47_CPP_SANDBOX_BACKEND:-docker}" = "local" ] && ! command -v g++ >/dev/null 2>&1; then
+  echo "GLM47_CPP_SANDBOX_BACKEND=local but g++ is missing in this container." >&2
+  exit 2
+fi
+
+BUILD_DATA_ARGS=(
+  -m "${DATA_BUILD_MODULE}" build-data
+  --tasks-dir "${TASKS_DIR}"
+  --out "${DATA_DIR}"
+  --eval-splits "${EVAL_SPLITS}"
+  --profile "glm47-h100-grpo"
+  --run-id "${RUN_ID}"
+  --force
+)
+if [ -n "${TRAIN_LIMIT}" ]; then
+  BUILD_DATA_ARGS+=(--train-limit "${TRAIN_LIMIT}")
+fi
+if [ -n "${EVAL_LIMIT}" ]; then
+  BUILD_DATA_ARGS+=(--eval-limit "${EVAL_LIMIT}")
+fi
+if [ -n "${TASK_SPLIT_FILE}" ]; then
+  BUILD_DATA_ARGS+=(--task-split-file "${TASK_SPLIT_FILE}")
+fi
+if [ "${SORT_BY_SIZE}" = "1" ]; then
+  BUILD_DATA_ARGS+=(--sort-by-size)
+fi
+if [ "${FILTER_TRAIN_ORACLE_FULL_MARKS}" = "1" ]; then
+  BUILD_DATA_ARGS+=(--filter-train-oracle-full-marks --oracle-filter-workers "${ORACLE_FILTER_WORKERS}")
+fi
+
+# Reuse a prepared dataset when available.
+if [ ! -f "${GRPO_PROMPT_DATA}" ]; then
+  PYTHONPATH="${REPO_ROOT}/src:${PYTHONPATH:-}" "${PYTHON_BIN}" "${BUILD_DATA_ARGS[@]}"
+fi
+if [ ! -f "${GRPO_PROMPT_DATA}" ]; then
+  echo "Missing GRPO train data: ${GRPO_PROMPT_DATA}" >&2
+  exit 2
+fi
+if [ -n "${EXPECTED_DATASET_KIND}" ]; then
+  DATA_MANIFEST_PATH="${DATA_DIR}/manifest.json" EXPECTED_DATASET_KIND="${EXPECTED_DATASET_KIND}" \
+    "${PYTHON_BIN}" - <<'PY'
+import json
+import os
+from pathlib import Path
+
+path = Path(os.environ["DATA_MANIFEST_PATH"])
+if not path.is_file():
+    raise SystemExit(f"missing dataset manifest: {path}")
+manifest = json.loads(path.read_text(encoding="utf-8"))
+expected = os.environ["EXPECTED_DATASET_KIND"]
+if manifest.get("kind") != expected:
+    raise SystemExit(f"dataset kind mismatch: {manifest.get('kind')!r} != {expected!r}")
+print(f"DATASET_KIND_VERIFIED={expected}")
+PY
+fi
+if [ -n "${REWARD_PREFLIGHT_MODULE}" ]; then
+  PYTHONPATH="${REPO_ROOT}/src:${PYTHONPATH:-}" "${PYTHON_BIN}" \
+    -m "${REWARD_PREFLIGHT_MODULE}" preflight
+fi
+if [ "${GLM47_AIDER_REQUIRE_CONTEXT_ISOLATION:-0}" = "1" ]; then
+  if [ "${GRPO_ADVANTAGE_POLICY}" != "miles-standard-grpo-group-std-v1" ] || \
+     [ "${REWARDS_NORMALIZATION}" != "1" ] || \
+     [ "${GRPO_STD_NORMALIZATION}" != "1" ] || \
+     [ "${NORMALIZE_ADVANTAGES}" != "0" ]; then
+    echo "context-isolated GRPO requires pinned prompt-local standard group-std normalization" >&2
+    exit 2
+  fi
+  if ! [[ "${EXPECTED_PROMPT_ROWS}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "context-isolated GRPO requires a positive MILES_EXPECTED_PROMPT_ROWS" >&2
+    exit 2
+  fi
+  PYTHONPATH="${REPO_ROOT}/src:${PYTHONPATH:-}" "${PYTHON_BIN}" \
+    -m glm47_posttraining.aider_polyglot.prompt_preflight \
+    --prompt-data "${GRPO_PROMPT_DATA}" \
+    --model-path "${HF_CHECKPOINT}" \
+    --tokenizer-manifest "${GLM47_TOKENIZER_MANIFEST_PATH:-${REPO_ROOT}/dataset/configs/glm47-flash-tokenizer-manifest.json}" \
+    --tokenizer-manifest-sha256 "${GLM47_TOKENIZER_MANIFEST_SHA256:?context-isolated GRPO requires GLM47_TOKENIZER_MANIFEST_SHA256}" \
+    --tokenizer-revision "${GLM47_TOKENIZER_REVISION:?context-isolated GRPO requires GLM47_TOKENIZER_REVISION}" \
+    --chat-template "${GLM47_CHAT_TEMPLATE_PATH:-${REPO_ROOT}/dataset/configs/glm47-flash-chat-template.jinja}" \
+    --chat-template-sha256 "${GLM47_CHAT_TEMPLATE_SHA256:?context-isolated GRPO requires GLM47_CHAT_TEMPLATE_SHA256}" \
+    --maximum-prompt-tokens "${ROLLOUT_MAX_PROMPT_LEN}" \
+    --expected-rows "${EXPECTED_PROMPT_ROWS}" \
+    --output "${PROMPT_PREFLIGHT_RECEIPT}"
+fi
+
+monitor_vram() {
+  echo "timestamp,index,memory.used,memory.total,utilization.gpu,utilization.memory,power.draw" > "${VRAM_LOG}"
+  while true; do
+    nvidia-smi --query-gpu=timestamp,index,memory.used,memory.total,utilization.gpu,utilization.memory,power.draw --format=csv,noheader,nounits >> "${VRAM_LOG}" || true
+    sleep 2
+  done
+}
+
+monitor_vram &
+VRAM_MONITOR_PID=$!
+cleanup() {
+  if [ -n "${VRAM_MONITOR_PID:-}" ]; then
+    kill "${VRAM_MONITOR_PID}" >/dev/null 2>&1 || true
+    wait "${VRAM_MONITOR_PID}" >/dev/null 2>&1 || true
+    VRAM_MONITOR_PID=""
+  fi
+  if [ -s "${VRAM_LOG}" ]; then
+    awk -F, 'NR>1 {gsub(/^[ \t]+|[ \t]+$/, "", $3); if ($3+0 > max) max=$3+0} END {print "max_memory_used_mib=" max}' "${VRAM_LOG}" > "${VRAM_PEAK_FILE}" || true
+    cat "${VRAM_PEAK_FILE}" || true
+  fi
+}
+trap cleanup EXIT
+
+write_receipt() {
+  local status="$1"
+  local ray_status="$2"
+  local max_memory_used_mib=""
+  local prompt_preflight_sha256=""
+  if [ -s "${VRAM_LOG}" ]; then
+    awk -F, 'NR>1 {gsub(/^[ \t]+|[ \t]+$/, "", $3); if ($3+0 > max) max=$3+0} END {print "max_memory_used_mib=" max}' "${VRAM_LOG}" > "${VRAM_PEAK_FILE}" || true
+  fi
+  if [ -s "${VRAM_PEAK_FILE}" ]; then
+    max_memory_used_mib="$(awk -F= '/max_memory_used_mib/ {print $2}' "${VRAM_PEAK_FILE}" | tail -n 1)"
+  fi
+  if [ -f "${PROMPT_PREFLIGHT_RECEIPT}" ]; then
+    prompt_preflight_sha256="$(sha256sum "${PROMPT_PREFLIGHT_RECEIPT}" | awk '{print $1}')"
+  fi
+  cat >"${RUN_RECEIPT}" <<EOF
+status=${status}
+ray_status=${ray_status}
+wall_s=$((SECONDS - STAGE_STARTED_AT))
+run_id=${RUN_ID}
+run_root=${RUN_ROOT}
+stage_root=${STAGE_ROOT}
+log_file=${LOG_FILE}
+vram_log=${VRAM_LOG}
+vram_peak_file=${VRAM_PEAK_FILE}
+max_memory_used_mib=${max_memory_used_mib}
+data_dir=${DATA_DIR}
+tasks_dir=${TASKS_DIR}
+data_build_module=${DATA_BUILD_MODULE}
+custom_rm_path=${CUSTOM_RM_PATH}
+expected_dataset_kind=${EXPECTED_DATASET_KIND}
+data_manifest_sha256=$(sha256sum "${DATA_DIR}/manifest.json" | awk '{print $1}')
+hf_checkpoint=${HF_CHECKPOINT}
+model_args_path=${MODEL_ARGS_PATH}
+ref_load=${REF_LOAD_DIR}
+save_dir=${SAVE_DIR}
+lora_source_adapter_path=${MILES_LORA_SOURCE_ADAPTER_PATH:-}
+lora_adapter_path=${MILES_LORA_ADAPTER_PATH:-}
+expected_source_adapter_sha256=${MILES_EXPECTED_SOURCE_ADAPTER_SHA256:-}
+grpo_continuation_mode=${GRPO_CONTINUATION_MODE}
+grpo_parent_run_id=${GRPO_PARENT_RUN_ID}
+grpo_parent_iteration=${GRPO_PARENT_ITERATION}
+grpo_parent_adapter_sha256=${GRPO_PARENT_ADAPTER_SHA256}
+grpo_advantage_policy=${GRPO_ADVANTAGE_POLICY}
+rewards_normalization=${REWARDS_NORMALIZATION}
+grpo_std_normalization=${GRPO_STD_NORMALIZATION}
+global_advantage_normalization=${NORMALIZE_ADVANTAGES}
+native_reconstruction_manifest_path=${NATIVE_RECONSTRUCTION_MANIFEST_PATH}
+expected_native_reconstruction_manifest_sha256=${EXPECTED_NATIVE_RECONSTRUCTION_MANIFEST_SHA256}
+admission_status=${ADMISSION_STATUS}
+charm_eligible=${CHARM_ELIGIBLE}
+checkpoint_disposition=${CHECKPOINT_DISPOSITION}
+retroactive_admission_allowed=${RETROACTIVE_ADMISSION_ALLOWED}
+seq_length=${SEQ_LENGTH}
+gpus_per_node=${GPUS_PER_NODE}
+tensor_model_parallel_size=${TP_SIZE}
+pipeline_model_parallel_size=${PP_SIZE}
+context_parallel_size=${CP_SIZE}
+expert_model_parallel_size=${EP_SIZE}
+expert_tensor_parallel_size=${ETP_SIZE}
+rollout_max_response_len=${ROLLOUT_MAX_RESPONSE_LEN}
+rollout_max_prompt_len=${ROLLOUT_MAX_PROMPT_LEN}
+expected_prompt_rows=${EXPECTED_PROMPT_ROWS}
+prompt_preflight_receipt=${PROMPT_PREFLIGHT_RECEIPT}
+prompt_preflight_sha256=${prompt_preflight_sha256}
+rollout_skip_special_tokens=${ROLLOUT_SKIP_SPECIAL_TOKENS}
+rollout_stop_token_ids=${ROLLOUT_STOP_TOKEN_IDS}
+eval_max_response_len=${EVAL_MAX_RESPONSE_LEN}
+max_tokens_per_gpu=${MAX_TOKENS_PER_GPU}
+micro_batch_size=${MICRO_BATCH_SIZE}
+use_dynamic_batch_size=${USE_DYNAMIC_BATCH_SIZE}
+balance_data=${BALANCE_DATA}
+num_rollout=${NUM_ROLLOUT}
+grpo_rollout_shuffle=${GRPO_ROLLOUT_SHUFFLE}
+rollout_batch_size=${ROLLOUT_BATCH_SIZE}
+n_samples_per_prompt=${N_SAMPLES_PER_PROMPT}
+global_batch_size=${GLOBAL_BATCH_SIZE}
+train_module=${TRAIN_MODULE}
+lora_rank=${LORA_RANK}
+lora_alpha=${LORA_ALPHA}
+no_gradient_accumulation_fusion=${NO_GRADIENT_ACCUMULATION_FUSION}
+moe_token_dispatcher_type=${MOE_TOKEN_DISPATCHER_TYPE}
+moe_enable_deepep=${MOE_ENABLE_DEEPEP}
+recompute_granularity=${RECOMPUTE_GRANULARITY}
+cuda_device_max_connections=${CUDA_DEVICE_MAX_CONNECTIONS}
+sglang_mem_fraction_static=${SGLANG_MEM_FRACTION_STATIC}
+sglang_cuda_graph_max_bs=${SGLANG_CUDA_GRAPH_MAX_BS}
+sglang_server_concurrency=${SGLANG_SERVER_CONCURRENCY}
+sglang_max_running_requests=${SGLANG_MAX_RUNNING_REQUESTS}
+sglang_dp_size=${SGLANG_DP_SIZE}
+sglang_enable_dp_attention=${SGLANG_ENABLE_DP_ATTENTION}
+sglang_enable_dp_lm_head=${SGLANG_ENABLE_DP_LM_HEAD}
+sglang_moe_dense_tp_size=${SGLANG_MOE_DENSE_TP_SIZE}
+sglang_speculative=${SGLANG_SPECULATIVE}
+wandb_project=${WANDB_PROJECT}
+wandb_group=${WANDB_GROUP}
+wandb_run_id=${WANDB_RUN_ID}
+wandb_job_type=${WANDB_JOB_TYPE}
+experiment_id=${EXPERIMENT_ID}
+eval_name=${EVAL_NAME}
+kl_loss_coef=${KL_LOSS_COEF}
+timing_status=${GLM47_TIMING_STATUS:-unverified}
+training_gate=${TRAINING_GATE}
+training_gate_status=${TRAINING_GATE_STATUS:-not_requested}
+EOF
+  cat "${RUN_RECEIPT}"
+}
+
+finalize_wandb() {
+  local status="$1"
+  local rollout_dump_dir
+  local -a finalize_args
+  rollout_dump_dir="$(dirname -- "${ROLLOUT_DUMP_TEMPLATE}")"
+  finalize_args=(
+    finalize-stage
+    --project "${WANDB_PROJECT}"
+    --experiment-id "${EXPERIMENT_ID}"
+    --run-id "${WANDB_RUN_ID}"
+    --group "${WANDB_GROUP}"
+    --stage "${WANDB_JOB_TYPE}"
+    --status "${status}"
+    --receipt "${RUN_RECEIPT}"
+    --artifact-path "${LOG_FILE}"
+    --artifact-path "${VRAM_LOG}"
+    --artifact-path "${VRAM_PEAK_FILE}"
+    --run-log "${LOG_FILE}"
+    --rollout-dump-dir "${rollout_dump_dir}"
+    --checkpoint-dir "${SAVE_DIR}"
+    --timing-status "${GLM47_TIMING_STATUS:-unverified}"
+    --output-dir "${STAGE_ROOT}"
+  )
+  if [ -n "${GLM47_SYNC_METRICS_DIR:-}" ] && [ -d "${GLM47_SYNC_METRICS_DIR}" ]; then
+    finalize_args+=(--sync-metrics-dir "${GLM47_SYNC_METRICS_DIR}")
+  fi
+  if [ -f "${TRAINING_GATE}" ]; then
+    finalize_args+=(--artifact-path "${TRAINING_GATE}")
+  fi
+  if [ -f "${PROMPT_PREFLIGHT_RECEIPT}" ]; then
+    finalize_args+=(--artifact-path "${PROMPT_PREFLIGHT_RECEIPT}")
+  fi
+  PYTHONPATH="${REPO_ROOT}/src:${PYTHONPATH:-}" "${PYTHON_BIN}" \
+    "${REPO_ROOT}/scripts/publish_results.py" "${finalize_args[@]}"
+}
+
+pkill -9 sglang >/dev/null 2>&1 || true
+ray stop --force >/dev/null 2>&1 || true
+pkill -9 ray >/dev/null 2>&1 || true
+pkill -9 redis >/dev/null 2>&1 || true
+
+# The full-v5 image exposes Clang's resource headers globally for the C++
+# verifier. SGLang JIT kernels are compiled by nvcc with GCC as the host
+# compiler; forwarding those Clang-only headers makes GCC fail on
+# __has_feature(...) during CUDA-graph capture. Keep Clang installed, but do
+# not leak its private include directory into Ray/SGLang workers.
+if [ -n "${CPLUS_INCLUDE_PATH:-}" ]; then
+  echo "CUDA_JIT_ENV_SANITIZED=unset_CPLUS_INCLUDE_PATH"
+  unset CPLUS_INCLUDE_PATH
+fi
+
+export PYTHONBUFFERED=16
+export MASTER_ADDR="${MILES_MASTER_ADDR:-${MASTER_ADDR:-127.0.0.1}}"
+RAY_NODE_IP_ADDRESS="${MILES_RAY_NODE_IP_ADDRESS:-127.0.0.1}"
+RAY_DASHBOARD_HOST="${MILES_RAY_DASHBOARD_HOST:-127.0.0.1}"
+RAY_DASHBOARD_PORT="${MILES_RAY_DASHBOARD_PORT:-8265}"
+RAY_TEMP_DIR="${MILES_RAY_TEMP_DIR:-/tmp/ray}"
+if [[ "${RAY_TEMP_DIR}" != /* || "${#RAY_TEMP_DIR}" -gt 32 ]]; then
+  echo "MILES_RAY_TEMP_DIR must be an absolute path of at most 32 characters" >&2
+  exit 2
+fi
+mkdir -p "${RAY_TEMP_DIR}"
+chmod 700 "${RAY_TEMP_DIR}"
+export no_proxy="127.0.0.1,${MASTER_ADDR},${RAY_NODE_IP_ADDRESS},${RAY_DASHBOARD_HOST}"
+export GLM47_DATA_DIR="${DATA_DIR}"
+export GLM47_CPP_SANDBOX_IMAGE="${GLM47_CPP_SANDBOX_IMAGE:-glm47-cpp-perf:latest}"
+
+NVLINK_COUNT="$(nvidia-smi topo -m 2>/dev/null | grep -o 'NV[0-9][0-9]*' | wc -l || true)"
+if [ "${NVLINK_COUNT}" -gt 0 ]; then
+  HAS_NVLINK=1
+else
+  HAS_NVLINK=0
+fi
+echo "HAS_NVLINK=${HAS_NVLINK} detected_nvlink_refs=${NVLINK_COUNT}"
+
+cd "${MILES_ROOT}"
+source "${MODEL_ARGS_PATH}"
+
+CKPT_ARGS=(
+  --hf-checkpoint "${HF_CHECKPOINT}"
+  --load "${REF_LOAD_DIR}"
+  --save "${SAVE_DIR}"
+  --save-interval "${MILES_SAVE_INTERVAL:-1}"
+  --megatron-to-hf-mode bridge
+)
+# The canonical GRPO profile uses the policy model directly.
+if [ "${MILES_NO_REF:-0}" != "1" ]; then
+  CKPT_ARGS+=(--ref-load "${REF_LOAD_DIR}")
+fi
+
+LORA_ARGS=(
+  --lora-rank "${LORA_RANK}"
+  --lora-alpha "${LORA_ALPHA}"
+  --lora-dropout 0.0
+  --target-modules "${LORA_TARGET_MODULES}"
+  --sglang-lora-backend triton
+  --sglang-enable-lora
+  --sglang-max-lora-rank "${LORA_RANK}"
+  --sglang-lora-target-modules "${SGLANG_LORA_TARGET_MODULE_ARGS[@]}"
+)
+# Initialize adapter weights from a prior run (e.g. GRPO warm-started from the
+# SFT adapter): point at an iter_*/adapter dir with Megatron-native shards.
+LORA_ADAPTER_PATH="${MILES_LORA_ADAPTER_PATH:-}"
+if [ -n "${LORA_ADAPTER_PATH}" ]; then
+  LORA_ARGS+=(--lora-adapter-path "${LORA_ADAPTER_PATH}")
+fi
+if [ "${EXPERTS_SHARED_OUTER_LORAS}" = "1" ]; then
+  LORA_ARGS+=(--experts-shared-outer-loras)
+fi
+if [ "${LORA_BASE_CPU_BACKUP}" = "1" ]; then
+  LORA_ARGS+=(--lora-base-cpu-backup)
+fi
+if [ "${NO_GRADIENT_ACCUMULATION_FUSION}" = "1" ]; then
+  LORA_ARGS+=(--no-gradient-accumulation-fusion)
+fi
+if [ "${SGLANG_LORA_USE_VIRTUAL_EXPERTS}" = "1" ]; then
+  LORA_ARGS+=(--sglang-lora-use-virtual-experts)
+fi
+
+ROLLOUT_ARGS=(
+  --prompt-data "${GRPO_PROMPT_DATA}"
+  --input-key prompt
+  --label-key label
+  --metadata-key metadata
+  --apply-chat-template
+  --custom-rm-path "${CUSTOM_RM_PATH}"
+  --reward-key score
+  --num-rollout "${NUM_ROLLOUT}"
+  --rollout-batch-size "${ROLLOUT_BATCH_SIZE}"
+  --n-samples-per-prompt "${N_SAMPLES_PER_PROMPT}"
+  --rollout-max-prompt-len "${ROLLOUT_MAX_PROMPT_LEN}"
+  --rollout-max-response-len "${ROLLOUT_MAX_RESPONSE_LEN}"
+  --rollout-temperature "${ROLLOUT_TEMPERATURE}"
+  --global-batch-size "${GLOBAL_BATCH_SIZE}"
+)
+if [ "${ROLLOUT_SKIP_SPECIAL_TOKENS}" = "1" ]; then
+  ROLLOUT_ARGS+=(--rollout-skip-special-tokens)
+elif [ "${ROLLOUT_SKIP_SPECIAL_TOKENS}" != "0" ]; then
+  echo "MILES_ROLLOUT_SKIP_SPECIAL_TOKENS must be 0 or 1, got: ${ROLLOUT_SKIP_SPECIAL_TOKENS}" >&2
+  exit 2
+fi
+if [ "${#ROLLOUT_STOP_TOKEN_ID_ARGS[@]}" -gt 0 ]; then
+  ROLLOUT_ARGS+=(--rollout-stop-token-ids "${ROLLOUT_STOP_TOKEN_ID_ARGS[@]}")
+fi
+if [ -n "${APPLY_CHAT_TEMPLATE_KWARGS}" ]; then
+  ROLLOUT_ARGS+=(--apply-chat-template-kwargs "${APPLY_CHAT_TEMPLATE_KWARGS}")
+fi
+if [ -n "${ROLLOUT_SAMPLE_FILTER_PATH}" ]; then
+  ROLLOUT_ARGS+=(--rollout-sample-filter-path "${ROLLOUT_SAMPLE_FILTER_PATH}")
+fi
+if [ "${GRPO_ROLLOUT_SHUFFLE}" = "1" ]; then
+  ROLLOUT_ARGS+=(--rollout-shuffle)
+fi
+
+# Prefer the stratified mini eval when the caller did not pick one: the full
+# validation set is a standalone gate, not an in-training trend eval, and it
+# costs ~10x the wall-clock per eval interval.
+if [ -z "${EVAL_PROMPT_DATA}" ] && [ -f "${DATA_DIR}/eval/validation_mini126.jsonl" ]; then
+  EVAL_PROMPT_DATA="${DATA_DIR}/eval/validation_mini126.jsonl"
+fi
+
+EVAL_ARGS=(
+  --eval-interval "${EVAL_INTERVAL}"
+  --eval-prompt-data "${EVAL_NAME}" "${EVAL_PROMPT_DATA:-${DATA_DIR}/eval/validation.jsonl}"
+  --eval-input-key prompt
+  --eval-label-key label
+  --n-samples-per-eval-prompt "${EVAL_N_SAMPLES_PER_PROMPT}"
+  --eval-max-response-len "${EVAL_MAX_RESPONSE_LEN}"
+  --eval-top-p 1
+)
+
+PERF_ARGS=(
+  --tensor-model-parallel-size "${TP_SIZE}"
+  --sequence-parallel
+  --pipeline-model-parallel-size "${PP_SIZE}"
+  --context-parallel-size "${CP_SIZE}"
+  --expert-model-parallel-size "${EP_SIZE}"
+  --expert-tensor-parallel-size "${ETP_SIZE}"
+  --seq-length "${SEQ_LENGTH}"
+  --micro-batch-size "${MICRO_BATCH_SIZE}"
+  --max-tokens-per-gpu "${MAX_TOKENS_PER_GPU}"
+)
+if [ "${USE_DYNAMIC_BATCH_SIZE}" = "1" ]; then
+  PERF_ARGS+=(--use-dynamic-batch-size)
+fi
+if [ "${BALANCE_DATA}" = "1" ]; then
+  PERF_ARGS+=(--balance-data)
+fi
+# Select the activation recompute policy.
+case "${RECOMPUTE_GRANULARITY}" in
+  full)
+    PERF_ARGS+=(--recompute-granularity full --recompute-method uniform --recompute-num-layers 1)
+    ;;
+  selective)
+    PERF_ARGS+=(--recompute-granularity selective)
+    ;;
+  none) ;;
+  *)
+    echo "MILES_RECOMPUTE_GRANULARITY must be full|selective|none, got: ${RECOMPUTE_GRANULARITY}" >&2
+    exit 2
+    ;;
+esac
+if [ -n "${MOE_TOKEN_DISPATCHER_TYPE}" ]; then
+  PERF_ARGS+=(--moe-token-dispatcher-type "${MOE_TOKEN_DISPATCHER_TYPE}")
+fi
+if [ "${MOE_ENABLE_DEEPEP}" = "1" ]; then
+  PERF_ARGS+=(--moe-enable-deepep)
+fi
+if [ -n "${ATTENTION_BACKEND}" ]; then
+  PERF_ARGS+=(--attention-backend "${ATTENTION_BACKEND}")
+fi
+
+GRPO_ARGS=(
+  --advantage-estimator grpo
+  --kl-loss-coef "${KL_LOSS_COEF}"
+  --kl-loss-type low_var_kl
+  --entropy-coef 0.00
+  --eps-clip 0.2
+  --eps-clip-high 0.28
+)
+if [ "${REWARDS_NORMALIZATION}" = "0" ]; then
+  GRPO_ARGS+=(--disable-rewards-normalization)
+fi
+if [ "${GRPO_STD_NORMALIZATION}" = "0" ]; then
+  GRPO_ARGS+=(--disable-grpo-std-normalization)
+fi
+if [ "${NORMALIZE_ADVANTAGES}" = "1" ]; then
+  GRPO_ARGS+=(--normalize-advantages)
+fi
+# The KL penalty coefficient above is inert unless --use-kl-loss is also set; the
+# canonical PIE path leaves it off, so gate it behind an opt-in env var. Requires a
+# reference model (MILES_NO_REF must not be 1).
+if [ "${MILES_USE_KL_LOSS:-0}" = "1" ]; then
+  if [ "${MILES_NO_REF:-0}" = "1" ]; then
+    echo "MILES_USE_KL_LOSS=1 requires a reference model (MILES_NO_REF must not be 1)" >&2
+    exit 2
+  fi
+  GRPO_ARGS+=(--use-kl-loss)
+fi
+
+OPTIMIZER_ARGS=(
+  --optimizer adam
+  --lr "${MILES_LR:-1e-5}"
+  --lr-decay-style constant
+  --weight-decay 0.1
+  --adam-beta1 0.9
+  --adam-beta2 0.98
+)
+
+WANDB_ARGS=(
+  --use-wandb
+  --wandb-dir "${RUN_ROOT}/wandb"
+  --wandb-project "${WANDB_PROJECT}"
+  --wandb-group "${WANDB_GROUP}"
+  --wandb-run-id "${WANDB_RUN_ID}"
+  --log-passrate
+  --log-correct-samples
+)
+
+SGLANG_ARGS=(
+  --rollout-num-gpus-per-engine "${GPUS_PER_NODE}"
+  --sglang-dtype bfloat16
+  --sglang-mem-fraction-static "${SGLANG_MEM_FRACTION_STATIC}"
+  --sglang-cuda-graph-max-bs "${SGLANG_CUDA_GRAPH_MAX_BS}"
+  --sglang-server-concurrency "${SGLANG_SERVER_CONCURRENCY}"
+  --sglang-moe-runner-backend triton
+)
+if [ "${SGLANG_ENABLE_DP_ATTENTION}" = "1" ]; then
+  SGLANG_ARGS+=(--sglang-enable-dp-attention --sglang-dp-size "${SGLANG_DP_SIZE}")
+fi
+if [ "${SGLANG_ENABLE_DP_LM_HEAD}" = "1" ]; then
+  SGLANG_ARGS+=(--sglang-enable-dp-lm-head)
+fi
+if [ -n "${SGLANG_MOE_DENSE_TP_SIZE}" ]; then
+  SGLANG_ARGS+=(--sglang-moe-dense-tp-size "${SGLANG_MOE_DENSE_TP_SIZE}")
+fi
+if [ "${SGLANG_SPECULATIVE}" = "1" ]; then
+  SGLANG_ARGS+=(
+    --sglang-speculative-algorithm EAGLE
+    --sglang-speculative-num-steps "${SGLANG_SPECULATIVE_NUM_STEPS}"
+    --sglang-speculative-eagle-topk "${SGLANG_SPECULATIVE_EAGLE_TOPK}"
+    --sglang-speculative-num-draft-tokens "${SGLANG_SPECULATIVE_NUM_DRAFT_TOKENS}"
+  )
+fi
+if [ -n "${SGLANG_MAX_RUNNING_REQUESTS}" ]; then
+  SGLANG_ARGS+=(--sglang-max-running-requests "${SGLANG_MAX_RUNNING_REQUESTS}")
+fi
+if [ "${SGLANG_DISABLE_CUSTOM_ALL_REDUCE}" = "1" ]; then
+  SGLANG_ARGS+=(--sglang-disable-custom-all-reduce)
+fi
+if [ -n "${SGLANG_ATTENTION_BACKEND}" ]; then
+  SGLANG_ARGS+=(--sglang-attention-backend "${SGLANG_ATTENTION_BACKEND}")
+fi
+
+MISC_ARGS=(
+  --attention-dropout 0.0
+  --hidden-dropout 0.0
+  --accumulate-allreduce-grads-in-fp32
+  --attention-softmax-in-fp32
+  --save-debug-rollout-data "${ROLLOUT_DUMP_TEMPLATE}"
+)
+# Raw passthrough for experiments (e.g. --sglang-disable-cuda-graph); appended last.
+if [ -n "${MILES_EXTRA_ARGS:-}" ]; then
+  read -r -a EXTRA_ARGS <<< "${MILES_EXTRA_ARGS}"
+  MISC_ARGS+=("${EXTRA_ARGS[@]}")
+fi
+
+ray start --head \
+  --temp-dir "${RAY_TEMP_DIR}" \
+  --node-ip-address "${RAY_NODE_IP_ADDRESS}" \
+  --num-gpus "${GPUS_PER_NODE}" \
+  --disable-usage-stats \
+  --dashboard-host="${RAY_DASHBOARD_HOST}" \
+  --dashboard-port="${RAY_DASHBOARD_PORT}"
+
+RUNTIME_ENV_JSON="{
+  \"worker_process_setup_hook\": \"glm47_posttraining.integrations.miles_glm47_bridge.register_glm47_bridge\",
+  \"env_vars\": {
+    \"PYTHONPATH\": \"/root/Megatron-LM/:${REPO_ROOT}/src:${MILES_ROOT}\",
+    \"CUDA_DEVICE_MAX_CONNECTIONS\": \"${CUDA_DEVICE_MAX_CONNECTIONS}\",
+    \"NCCL_NVLS_ENABLE\": \"${HAS_NVLINK}\",
+    \"GLM47_DATA_DIR\": \"${DATA_DIR}\",
+    \"GLM47_CPP_SANDBOX_IMAGE\": \"${GLM47_CPP_SANDBOX_IMAGE}\",
+    \"GLM47_CPP_SANDBOX_BACKEND\": \"${GLM47_CPP_SANDBOX_BACKEND:-docker}\",
+    \"GLM47_CPP_SANDBOX_UNSHARE_NET\": \"${GLM47_CPP_SANDBOX_UNSHARE_NET:-1}\",
+    \"GLM47_ROUTER_READY_TIMEOUT_S\": \"${GLM47_ROUTER_READY_TIMEOUT_S:-}\",
+    \"GLM47_CPP_SANDBOX_CPU\": \"${GLM47_CPP_SANDBOX_CPU:-1}\",
+    \"GLM47_CPP_REWARD_WORKERS\": \"${GLM47_CPP_REWARD_WORKERS:-8}\",
+    \"GLM47_AIDER_EXPECTED_TRAIN_GROUPS\": \"${GLM47_AIDER_EXPECTED_TRAIN_GROUPS:-}\",
+    \"GLM47_AIDER_EXPECTED_SAMPLES_PER_GROUP\": \"${GLM47_AIDER_EXPECTED_SAMPLES_PER_GROUP:-}\",
+    \"MILES_AIDER_REWARD_MODE\": \"${MILES_AIDER_REWARD_MODE:-textbook}\",
+    \"MILES_GRPO_ADVANTAGE_POLICY\": \"${GRPO_ADVANTAGE_POLICY}\",
+    \"MILES_REWARDS_NORMALIZATION\": \"${REWARDS_NORMALIZATION}\",
+    \"MILES_GRPO_STD_NORMALIZATION\": \"${GRPO_STD_NORMALIZATION}\",
+    \"MILES_NORMALIZE_ADVANTAGES\": \"${NORMALIZE_ADVANTAGES}\",
+    \"MILES_CPP_INCLUDE_LOGS\": \"${MILES_CPP_INCLUDE_LOGS:-0}\",
+    \"GLM47_AIDER_REQUIRE_SIGNAL\": \"${GLM47_AIDER_REQUIRE_SIGNAL:-0}\",
+    \"GLM47_AIDER_REQUIRE_UNIQUE_TASK_GROUPS\": \"${GLM47_AIDER_REQUIRE_UNIQUE_TASK_GROUPS:-1}\",
+    \"GLM47_AIDER_MIN_POSITIVE_GROUPS\": \"${GLM47_AIDER_MIN_POSITIVE_GROUPS:-1}\",
+    \"GLM47_AIDER_MIN_SEMANTIC_VARIANCE_GROUPS\": \"${GLM47_AIDER_MIN_SEMANTIC_VARIANCE_GROUPS:-2}\",
+    \"GLM47_AIDER_MIN_REWARD_VARIANCE_GROUPS\": \"${GLM47_AIDER_MIN_REWARD_VARIANCE_GROUPS:-2}\",
+    \"GLM47_AIDER_MIN_KERNEL_VARIANCE_GROUPS\": \"${GLM47_AIDER_MIN_KERNEL_VARIANCE_GROUPS:-2}\",
+    \"GLM47_AIDER_MIN_EXACT_FORMAT_RATE\": \"${GLM47_AIDER_MIN_EXACT_FORMAT_RATE:-0.50}\",
+    \"GLM47_AIDER_MIN_COMPILE_RATE\": \"${GLM47_AIDER_MIN_COMPILE_RATE:-0.20}\",
+    \"GLM47_AIDER_SIGNAL_GATE_DIR\": \"${GLM47_AIDER_SIGNAL_GATE_DIR:-}\",
+    \"GLM47_AIDER_REQUIRE_CONTEXT_ISOLATION\": \"${GLM47_AIDER_REQUIRE_CONTEXT_ISOLATION:-0}\",
+    \"GLM47_AIDER_MAX_PROMPT_TOKENS\": \"${GLM47_AIDER_MAX_PROMPT_TOKENS:-${ROLLOUT_MAX_PROMPT_LEN}}\",
+    \"GLM47_TOKENIZER_REVISION\": \"${GLM47_TOKENIZER_REVISION:-}\",
+    \"GLM47_TOKENIZER_MANIFEST_SHA256\": \"${GLM47_TOKENIZER_MANIFEST_SHA256:-}\",
+    \"GLM47_CHAT_TEMPLATE_SHA256\": \"${GLM47_CHAT_TEMPLATE_SHA256:-}\",
+    \"MILES_EXPERIMENTAL_ROLLOUT_REFACTOR\": \"${MILES_EXPERIMENTAL_ROLLOUT_REFACTOR:-0}\",
+    \"NVSHMEM_DISABLE_NCCL\": \"${NVSHMEM_DISABLE_NCCL:-}\",
+    \"WANDB_RUN_ID\": \"${WANDB_RUN_ID}\",
+    \"WANDB_JOB_TYPE\": \"${WANDB_JOB_TYPE}\",
+    \"WANDB_MODE\": \"${WANDB_MODE:-online}\",
+    \"WANDB_DIR\": \"${WANDB_DIR:-}\",
+    \"WANDB_CACHE_DIR\": \"${WANDB_CACHE_DIR:-}\",
+    \"WANDB_DATA_DIR\": \"${WANDB_DATA_DIR:-}\",
+    \"WANDB_ARTIFACT_DIR\": \"${WANDB_ARTIFACT_DIR:-}\",
+    \"XDG_CACHE_HOME\": \"${XDG_CACHE_HOME:-}\",
+    \"HF_HOME\": \"${HF_HOME:-}\",
+    \"TMPDIR\": \"${TMPDIR:-}\",
+    \"WANDB_RUN_GROUP\": \"${WANDB_RUN_GROUP:-${WANDB_GROUP}}\",
+    \"WANDB_TAGS\": \"${WANDB_TAGS:-}\",
+    \"GLM47_EXPERIMENT_ID\": \"${EXPERIMENT_ID}\",
+    \"GLM47_TIMING_STATUS\": \"${GLM47_TIMING_STATUS:-unverified}\",
+    \"GLM47_REGISTER_BRIDGE\": \"${GLM47_REGISTER_BRIDGE:-}\",
+    \"GLM47_DISABLE_SHARED_LORA_CKPT_PATCH\": \"${GLM47_DISABLE_SHARED_LORA_CKPT_PATCH:-}\",
+    \"GLM47_SYNC_METRICS_DIR\": \"${GLM47_SYNC_METRICS_DIR:-}\",
+    \"GLM47_PROFILE_ID\": \"${GLM47_PROFILE_ID:-}\",
+    \"GLM47_FULL_V5_CHARM_PROFILE\": \"${GLM47_FULL_V5_CHARM_PROFILE:-}\",
+    \"GLM47_EXECUTION_PROFILE\": \"${GLM47_EXECUTION_PROFILE:-}\",
+    \"GLM47_ADMISSION_STATUS\": \"${ADMISSION_STATUS}\",
+    \"GLM47_CHARM_ELIGIBLE\": \"${CHARM_ELIGIBLE}\",
+    \"GLM47_CHECKPOINT_DISPOSITION\": \"${CHECKPOINT_DISPOSITION}\",
+    \"GLM47_RETROACTIVE_ADMISSION_ALLOWED\": \"${RETROACTIVE_ADMISSION_ALLOWED}\"
+  }
+}"
+
+set +e
+TRAIN_ENTRYPOINT=(python3 train.py)
+if [ -n "${TRAIN_MODULE}" ]; then
+  TRAIN_ENTRYPOINT=(python3 -m "${TRAIN_MODULE}")
+fi
+ray job submit --address="http://${RAY_DASHBOARD_HOST}:${RAY_DASHBOARD_PORT}" \
+  --runtime-env-json="${RUNTIME_ENV_JSON}" \
+  -- "${TRAIN_ENTRYPOINT[@]}" \
+  --actor-num-nodes 1 \
+  --actor-num-gpus-per-node "${GPUS_PER_NODE}" \
+  --colocate \
+  "${MODEL_ARGS[@]}" \
+  "${CKPT_ARGS[@]}" \
+  "${ROLLOUT_ARGS[@]}" \
+  "${OPTIMIZER_ARGS[@]}" \
+  "${GRPO_ARGS[@]}" \
+  "${WANDB_ARGS[@]}" \
+  "${PERF_ARGS[@]}" \
+  "${EVAL_ARGS[@]}" \
+  "${SGLANG_ARGS[@]}" \
+  "${MISC_ARGS[@]}" \
+  "${LORA_ARGS[@]}"
+RAY_STATUS=$?
+set -e
+
+cleanup
+TRAINING_GATE_STATUS="not_requested"
+GATE_STATUS=0
+if [ "${RAY_STATUS}" -eq 0 ] && [ "${EXPECTED_DATASET_KIND}" = "aider-polyglot-cpp-shadow-grpo" ]; then
+  TRAINING_GATE_STATUS="failed"
+  set +e
+  PYTHONPATH="${REPO_ROOT}/src:${PYTHONPATH:-}" "${PYTHON_BIN}" \
+    "${REPO_ROOT}/scripts/create_grpo_training_gate.py" \
+    --run-id "${RUN_ID}" \
+    --run-root "${RUN_ROOT}" \
+    --save-dir "${SAVE_DIR}" \
+    --data-manifest "${DATA_DIR}/manifest.json" \
+    --source-adapter "${MILES_LORA_SOURCE_ADAPTER_PATH:-}" \
+    --expected-source-adapter-sha256 "${MILES_EXPECTED_SOURCE_ADAPTER_SHA256:-}" \
+    --hybrid-manifest "${MILES_LORA_ADAPTER_PATH:-}/mtp_strip_manifest.json" \
+    --source-commit "${GLM47_SOURCE_COMMIT:-unbound}" \
+    --phase "${GLM47_TIMING_STATUS:-full}" \
+    --num-rollout "${NUM_ROLLOUT}" \
+    --gpus-per-node "${GPUS_PER_NODE}" \
+    --expected-native-shards "${EXPECTED_NATIVE_SHARDS}" \
+    --tensor-parallel-size "${TP_SIZE}" \
+    --expert-parallel-size "${EP_SIZE}" \
+    --expected-native-reconstruction-manifest-sha256 \
+      "${MILES_EXPECTED_NATIVE_RECONSTRUCTION_MANIFEST_SHA256:-}" \
+    --expected-train-count "${MILES_EXPECTED_TRAIN_COUNT:-253}" \
+    --output "${TRAINING_GATE}"
+  GATE_STATUS=$?
+  set -e
+  if [ "${GATE_STATUS}" -eq 0 ]; then
+    TRAINING_GATE_STATUS="passed"
+  fi
+fi
+if [ "${RAY_STATUS}" -eq 0 ] && [ "${GATE_STATUS}" -eq 0 ]; then
+  STAGE_STATUS="success"
+else
+  STAGE_STATUS="failed"
+fi
+write_receipt "${STAGE_STATUS}" "${RAY_STATUS}"
+set +e
+finalize_wandb "${STAGE_STATUS}"
+FINALIZE_STATUS=$?
+set -e
+if [ "${RAY_STATUS}" -ne 0 ]; then
+  exit "${RAY_STATUS}"
+fi
+if [ "${GATE_STATUS}" -ne 0 ]; then
+  exit "${GATE_STATUS}"
+fi
+exit "${FINALIZE_STATUS}"

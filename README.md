@@ -1,388 +1,566 @@
-# browser-is-all-you-need
+# GLM-4.7-Flash Post-Training on 8x H100
 
-## Latest Smoke Stats
+A focused Miles pipeline for supervised fine-tuning and GRPO on the PIE C++
+performance task.
 
-Completed on May 17, 2026 against `harbor-domdiff-browser-swe` with SkyRL R3 on Google Cloud (`asia-southeast1-a`, `a2-highgpu-8g`, `A100:8`) and the laptop-local `android-world-domdiff:local` reward image exposed through Cloudflare quick tunnel.
+The repository provides one configuration:
 
-| Metric | Value |
-| --- | ---: |
-| Job status | `SUCCEEDED` |
-| Tasks | 2 |
-| Samples per task | 2 |
-| Generated trajectories | 4 |
-| `reward/avg_pass_at_2` | `1.0000` |
-| `reward/avg_raw_reward` | `0.3354` |
-| `environment/domdiff_total` | `0.6708` |
-| `environment/harbor_reward` | `0.3354` |
-| `environment/chromiumrl_enabled` | `1.0000` |
-| `environment/harbor_oracle` | `1.0000` |
-| `environment/rubric_passed` | `0.0000` |
-| Avg response length | `177.0` tokens |
-| Generation time | `670.2853s` |
-| Policy train time | `40.5535s` |
-| End-to-end R3 step time | `749.0343s` |
-| Policy grad norm | `19.4491` |
+| Component | Configuration |
+| --- | --- |
+| Model | GLM-4.7-Flash |
+| Hardware | 8x NVIDIA H100 80 GB with NVLink |
+| Training | Miles, Megatron-Core, LoRA rank 16 |
+| Parallelism | TP4 / PP1 / EP8 / ETP1 |
+| Sequence length | 4,096 |
+| Packed tokens per GPU | 16,384 |
+| MoE dispatch | DeepEP flex |
+| Rollout serving | SGLang DP8 with FlashInfer |
+| Tracking | W&B scalars, samples, evaluation tables, and checkpoint manifests |
 
-Task IDs: `radix-ui__primitives-3548`, `chakra-ui__chakra-ui-8905`. This is an oracle-mode paid infrastructure smoke: it verifies the GCP/SkyPilot/SkyRL/Harbor/DOMDiff pipeline end to end, not a held-out competition leaderboard score.
+## Results
 
-`browser-is-all-you-need` provides `w8-biayn`, a command-and-control CLI for BrowserGym reinforcement-learning smoke runs on rLLM, SkyRL, SkyPilot, and Google Cloud.
+Measurements were collected on a dedicated 8x H100 80 GB node with the
+configuration in this repository. Base and SFT use the same 1,259 held-out
+tasks, greedy decoding, a 1,536-token response cap, and the same C++ sandbox
+scorer.
 
-The current implementation supports MiniWoB smoke runs, WebArena config rendering, DOMDiff reward hosting, and a Harbor DOMDiff browser/SWE R3 smoke that runs task containers on GCP while using the local DOMDiff image through a Cloudflare reward tunnel.
+| Stage | Model or adapter | Evaluation data | Pass rate | Valid format | Correct and faster | Mean successful speedup |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Base | [`zai-org/GLM-4.7-Flash`](https://huggingface.co/zai-org/GLM-4.7-Flash/tree/7dd20894a642a0aa287e9827cb1a1f7f91386b67) | [`TokenBender/glm47-pie-cpp-posttraining-data`](https://huggingface.co/datasets/TokenBender/glm47-pie-cpp-posttraining-data/tree/09bc0276a0ff8ab84a8db81880ca7f739057e654) | 20.89% | 40.03% | 10.56% | 1.31x |
+| SFT | [`TokenBender/glm47-flash-pie-cpp-lora-r16-sft-h100`](https://huggingface.co/TokenBender/glm47-flash-pie-cpp-lora-r16-sft-h100/tree/f1ac8df367080cc040f7cf769db219ee58f20f63) | [`TokenBender/glm47-pie-cpp-posttraining-data`](https://huggingface.co/datasets/TokenBender/glm47-pie-cpp-posttraining-data/tree/09bc0276a0ff8ab84a8db81880ca7f739057e654) | **90.79%** | **97.70%** | **28.36%** | **1.43x** |
 
-## Bootstrap
+The selected SFT profile completed four measured optimizer steps with finite
+loss, a 14.88-second steady actor time, and 72,397 MiB peak memory per GPU.
+The verified GRPO runtime completed rollout, reward scoring, policy update,
+adapter synchronization, checkpointing, and evaluation at 6,735.5 actor
+tokens/second across eight GPUs. Estimated active-MoE MFU was 2.0691%.
 
-Start from a fresh clone:
+The W&B integration records training curves, rollout samples, evaluation
+samples, reward outcomes, metric catalogs, per-rank adapter synchronization
+fingerprints, and checkpoint manifests.
 
-```bash
-./scripts/bootstrap.sh
-cp /secure/path/service-account.json .gcp-service-account.json
-uv run w8-biayn doctor --cloud --domdiff
-uv run w8-biayn launch miniwob --dry-run
-uv run w8-biayn harbor validate
-```
+## Requirements
 
-Run the real MiniWoB smoke:
+- One 8x H100 80 GB NVLink node
+- Docker with NVIDIA Container Toolkit
+- Access to the GLM-4.7-Flash base model
+- Approved access to the two gated `TokenBender` datasets listed below
+- A Hugging Face token authenticated with `hf auth login`
+- A W&B API key for online experiment tracking
 
-```bash
-uv run w8-biayn launch miniwob
-```
+The Miles base image supplies Miles, Megatron-Core, SGLang, Ray, and the
+GLM-4.7 model definition.
 
-The launch command renders a SkyPilot YAML into `.w8-biayn/rendered/`, runs SkyPilot with scoped environment variables from `.gcp-service-account.json`, launches with `sky launch -y --down`, and tears down the cluster after a successful job. It does not run `gcloud auth activate-service-account` or mutate global `gcloud config`.
+## Replication BOM
 
-Run the real DOMDiff reward-host smoke:
+The published training and evaluation results were produced on one node with
+eight H100 80 GB GPUs, full NVLink connectivity, 1 TiB of host memory, and
+10 TB of local storage.
 
-```bash
-uv run w8-biayn domdiff local smoke --image android-world-domdiff:local
-```
+| Component | Exact experiment configuration | Measured size |
+| --- | --- | ---: |
+| Base model | [`zai-org/GLM-4.7-Flash`](https://huggingface.co/zai-org/GLM-4.7-Flash/tree/7dd20894a642a0aa287e9827cb1a1f7f91386b67), revision `7dd20894a642a0aa287e9827cb1a1f7f91386b67` | 62.5 GB |
+| GPUs | 8x NVIDIA H100 80 GB with NVLink | 75,957 MiB peak per GPU |
+| Host memory | 1 TiB installed on the experiment node | About 130 GiB run delta |
+| Local storage | 10 TB installed on the experiment node | 250 GB practical clean-run footprint |
+| Training image | `radixark/miles:latest-cu12@sha256:efc8027fc47aaa9687dc4f1046093ed4e2f9789e52a932fcefb7031402aeff37` plus this repository's `Dockerfile`; Modal builds it directly through `examples/modal/modal_app.py` | 53.3 GB base image |
+| Gated training and evaluation data | [`TokenBender/glm47-pie-cpp-posttraining-data`](https://huggingface.co/datasets/TokenBender/glm47-pie-cpp-posttraining-data/tree/09bc0276a0ff8ab84a8db81880ca7f739057e654) | 60 MB download; about 107 MB extracted |
+| Gated Aider shadow RL corpus v1 | [`TokenBender/glm47-aider-polyglot-cpp-shadow`](https://huggingface.co/datasets/TokenBender/glm47-aider-polyglot-cpp-shadow/tree/d8f86f752685d5ddc6cece2a08ea8851b395ee83), revision `d8f86f752685d5ddc6cece2a08ea8851b395ee83` | 253 tasks; 1,519 files; 294 KiB archive |
+| SFT adapter | [`TokenBender/glm47-flash-pie-cpp-lora-r16-sft-h100`](https://huggingface.co/TokenBender/glm47-flash-pie-cpp-lora-r16-sft-h100/tree/f1ac8df367080cc040f7cf769db219ee58f20f63) | 772 MB |
+| Converted TP4/PP1/EP8 base checkpoint | Created by `scripts/convert_checkpoint.sh` | Reserve 65 GB |
+| LoRA checkpoint and run evidence | Adapter, native shards, logs, samples, and metrics | Reserve 2 GB per saved run |
 
-For R3 development, keep the DOMDiff image local and expose the reward service to the GCP trainer through Cloudflare quick tunnels:
+Provision at least 250 GB of free local storage for a clean installation. This
+covers the base model, converted checkpoint, unpacked training image, adapter,
+run artifacts, and temporary image-download/build space. Use 500 GB or more
+when retaining multiple checkpoints or evaluation generations.
 
-```bash
-uv run w8-biayn domdiff local up --image android-world-domdiff:local
+## Assets
 
-uv run w8-biayn launch r3 \
-  --chromiumrl-url https://<local-domdiff-reward-tunnel> \
-  --benchmark webvoyager-domdiff-heldout \
-  --credentials .gcp-service-account.json
-```
-
-`domdiff local up` prints the reward tunnel URL. Keep that terminal and machine running while the GCP trainer is active. CDP stays bound to the workstation by default; add `--publish-cdp` only for explicit CDP debugging. SkyPilot configs reject local/private DOMDiff URLs such as `localhost`, `127.0.0.1`, `192.168.x.x`, and `.local` names because the remote trainer cannot reach them.
-
-Run the packaged Harbor DOMDiff R3 smoke with SkyRL on a GCP GPU container:
-
-```bash
-uv run w8-biayn launch r3 \
-  --with-local-domdiff \
-  --benchmark harbor-domdiff-browser-swe \
-  --credentials .gcp-service-account.json
-```
-
-This path does not use Daytona, Tinker, Thinking Machines, or a GitHub token. SkyPilot provisions the GCP GPU VM, pulls the Google PyTorch GPU container, mounts the host Docker socket, and runs SkyRL plus the two packaged Harbor task containers on that VM. Each task publishes its preview through a Cloudflare quick tunnel so the laptop-local DOMDiff reward service can evaluate it.
-
-If you explicitly want a GCP-hosted DOMDiff reward VM instead, push a local-only image to Google Artifact Registry first and use that registry URI for GCP:
-
-```bash
-uv run w8-biayn domdiff push-image \
-  --source-image android-world-domdiff:local \
-  --credentials .gcp-service-account.json
-
-uv run w8-biayn domdiff smoke \
-  --credentials .gcp-service-account.json \
-  --local-reward-image android-world-domdiff:local
-```
-
-## GCP Requirements
-
-`.gcp-service-account.json` is local-only and ignored by git. The service account must be able to pass `sky check gcp`.
-
-`w8-biayn` reads that JSON directly and passes it to SkyPilot/GCP tooling through `GOOGLE_APPLICATION_CREDENTIALS`, `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`, and `CLOUDSDK_CORE_PROJECT`. Do not pre-authenticate with `gcloud auth`; the CLI is designed to work from a fresh machine with only the service-account JSON present.
-
-At minimum, SkyPilot needs permissions to inspect and use GCP services, create/delete compute instances, networks/firewalls/disks, use service accounts, and create/delete storage buckets. If `doctor --cloud` reports GCP disabled, fix IAM before launching.
-
-SkyPilot launch also prepares the `skypilot-v1` worker service account and its project bindings. `doctor --cloud` explicitly preflights the project-level SkyPilot launch permissions from SkyPilot's GCP backend, including Compute, Storage, Service Usage, IAM service-account creation, `resourcemanager.projects.getIamPolicy`, and `resourcemanager.projects.setIamPolicy`.
-
-Useful commands:
+Download the exact base model, prepared PIE dataset, validated SFT adapter,
+and versioned Aider RL corpus:
 
 ```bash
-uv run w8-biayn doctor --cloud
-uv run w8-biayn doctor --cloud --domdiff
-uv run w8-biayn status
-uv run w8-biayn logs w8-biayn-miniwob
-uv run w8-biayn down w8-biayn-miniwob
+hf auth login
+python3 scripts/download_assets.py model --output-root /root/models
+python3 scripts/download_assets.py data
+python3 scripts/download_assets.py sft
+python3 scripts/download_assets.py aider-shadow
 ```
 
-## CLI
+The base model is frozen to its Hugging Face commit. The two datasets require
+approved gated access. Dataset and adapter files are additionally verified
+against the SHA-256 manifests published with their repositories. The commands
+write:
+
+```text
+/root/models/GLM-4.7-Flash
+.glm47-posttraining/assets/data
+.glm47-posttraining/assets/adapters/sft
+.glm47-posttraining/assets/aider-shadow/tasks/aider_polyglot_cpp_shadow
+```
+
+These revisions are pinned in `scripts/download_assets.py`; environment
+variables can override them when intentionally testing a newer release.
+
+## Modal 8x H100 (legacy; execution denied by default)
+
+Modal is not an authorized execution target for the active production profile.
+Every Python entrypoint under `examples/modal/` exits before importing the
+Modal SDK unless the exact, explicit cost authorization is present. An
+accidental attempt prints:
+
+```text
+MODAL EXECUTION BLOCKED: You have accidentally started a Modal run, which is not authorized. Continue only after explicit full authorization by setting GLM47_MODAL_FULL_AUTHORIZATION=I_FULLY_AUTHORIZE_MODAL_EXECUTION_AND_COSTS.
+```
+
+Do not set that variable for normal operation. The active ephemeral direction
+is the GCP SkyPilot full-v5 + CHARM profile documented in
+[`docs/GCP_FULL_V5_CHARM_SKYPILOT.md`](docs/GCP_FULL_V5_CHARM_SKYPILOT.md).
+
+The remaining Modal section is historical reproduction documentation. Its
+legacy launcher is `examples/modal/modal_app.py`; the authorization gate still
+applies to every command below. It recorded the following machine and image
+configuration:
+
+| Modal setting | Value |
+| --- | --- |
+| GPU | `H100!:8` |
+| CPU | 48 cores |
+| Host memory | 256 GiB requested, 1 TiB limit |
+| Timeout | 24 hours per stage |
+| Base image | `radixark/miles:latest-cu12@sha256:efc8027fc47aaa9687dc4f1046093ed4e2f9789e52a932fcefb7031402aeff37` |
+| Runtime additions | Repository `Dockerfile`, GCC/G++ 13, `rsync`, `gawk`, `util-linux`, and `git` |
+| Persistent storage | `glm47-models`, `glm47-assets`, and `glm47-runs` Modal Volumes |
+| Tracking secret | Modal secret `wandb-glm47` containing `WANDB_API_KEY` |
+| Dataset secret | Modal secret `huggingface-token` containing an approved `HF_TOKEN` |
+
+Install the Modal client, authenticate to a workspace, and create the secrets
+once:
 
 ```bash
-uv run w8-biayn --help
-uv run w8-biayn upstreams clone
-uv run w8-biayn upstreams status
-uv run w8-biayn benchmarks list
-uv run w8-biayn harbor list
-uv run w8-biayn harbor validate
-uv run w8-biayn harbor oracle-smoke --task radix-ui__primitives-3548 --dry-run
-uv run w8-biayn harbor prepare-data --out /tmp/w8-harbor-data --task radix-ui__primitives-3548 --oracle
-uv run w8-biayn data prepare miniwob --out ./data/miniwob
-uv run w8-biayn config render miniwob --credentials .gcp-service-account.json
-uv run w8-biayn config render r3 --benchmark harbor-domdiff-browser-swe
-uv run w8-biayn launch miniwob --dry-run
-uv run w8-biayn domdiff push-image --source-image android-world-domdiff:local --dry-run
-uv run w8-biayn domdiff local up --image android-world-domdiff:local --dry-run
-uv run w8-biayn domdiff local smoke --image android-world-domdiff:local
-uv run w8-biayn domdiff smoke --dry-run
+python3 -m pip install "modal==1.2.6"
+modal secret create wandb-glm47 WANDB_API_KEY="$WANDB_API_KEY"
+modal secret create huggingface-token HF_TOKEN="$HF_TOKEN"
 ```
 
-Pinned upstreams are cloned into ignored cache paths:
-
-- rLLM: `.cache/upstreams/rllm`
-- SkyRL: `.cache/upstreams/SkyRL`
-
-Do not vendor either upstream repository into this repo.
-
-## WebArena
-
-WebArena requires official service archives and runtime services. Provide a GCS prefix containing the archives:
+Prepare the pinned model and assets, convert the checkpoint, and run either
+training stage:
 
 ```bash
-uv run w8-biayn launch webarena --webarena-archives-gcs gs://<bucket>/webarena
+modal run examples/modal/modal_app.py::prepare
+modal run examples/modal/modal_app.py::convert
+modal run examples/modal/modal_app.py::sft
+modal run examples/modal/modal_app.py::grpo
 ```
 
-Without `--webarena-archives-gcs` or external `WA_*` URLs, MiniWoB is the supported smoke path.
-
-## R3 Pipeline
-
-The first R3 target is SkyRL routing replay for `moonshotai/Moonlight-16B-A3B-Instruct`.
-SkyRL still owns the trainer and rollout lifecycle; the rendered job enables SkyRL's internal vLLM
-engine in `mp` mode because router replay needs routed-expert metadata from rollout.
+GRPO defaults to the published SFT adapter. To use a newly produced SFT
+checkpoint, pass its path on the `glm47-runs` volume:
 
 ```bash
-uv run w8-biayn config render r3 --credentials .gcp-service-account.json
+modal run examples/modal/modal_app.py::grpo \
+  --adapter-path /workspace/runs/<sft-run>/checkpoints/sft_lora_r16/<adapter>
 ```
 
-Run R3 against the local DOMDiff reward container through quick tunnels:
+## Runtime
+
+Build the aligned H100 image:
 
 ```bash
-uv run w8-biayn domdiff local up --image android-world-domdiff:local
-
-uv run w8-biayn launch r3 \
-  --chromiumrl-url https://<local-domdiff-reward-tunnel> \
-  --benchmark webvoyager-domdiff-heldout \
-  --credentials .gcp-service-account.json
+docker build -t glm47-h100-posttraining .
 ```
 
-Or let `launch` start and tear down the local DOMDiff stack around the SkyPilot run:
+Start the container with the repository and model directory mounted:
 
 ```bash
-uv run w8-biayn launch r3 \
-  --with-local-domdiff \
-  --local-domdiff-image android-world-domdiff:local \
-  --benchmark webvoyager-domdiff-heldout \
-  --credentials .gcp-service-account.json
+docker run --rm -it \
+  --gpus all \
+  --ipc host \
+  --network host \
+  -v "$PWD:/workspace/glm47-h100-posttraining" \
+  -v /root/models:/root/models \
+  -v "$PWD/.glm47-posttraining/assets:/workspace/assets:ro" \
+  glm47-h100-posttraining \
+  bash
 ```
 
-Run the Harbor DOMDiff browser/SWE R3 smoke with self-hosted SkyRL:
+Inside the container:
 
 ```bash
-uv run w8-biayn harbor list
-uv run w8-biayn harbor validate
-
-uv run w8-biayn launch r3 \
-  --with-local-domdiff \
-  --local-domdiff-image android-world-domdiff:local \
-  --benchmark harbor-domdiff-browser-swe \
-  --credentials .gcp-service-account.json
+cd /workspace/glm47-h100-posttraining
+python3 -m pip install -e .
+export MILES_CPP_DATA_DIR=/workspace/assets/data
+export WANDB_API_KEY=...
 ```
 
-The Harbor smoke uses the two packaged tasks `radix-ui__primitives-3548` and `chakra-ui__chakra-ui-8905` by default. Select a subset with repeated `--harbor-task <task-id>` flags. The default uses packaged oracle patches so infrastructure can be smoked deterministically; pass `--no-harbor-oracle` when you want the model-generated `<solution>...</solution>` script to determine the reward.
+## Convert
 
-The rendered Harbor config is different from the MiniWoB/WebArena SkyRL path. It installs Docker and Cloudflare on the SkyPilot host, clones the pinned SkyRL repository into `$HOME/.cache/w8-biayn/upstreams`, then starts `us-docker.pkg.dev/deeplearning-platform-release/gcr.io/pytorch-cu124.2-4.py310` with GPU access, `--shm-size=32g`, and the host Docker socket mounted. R3 reuses the cached Harbor virtualenv when present and recreates it if incomplete, then runs `uv sync --active --extra megatron --extra gcp` from the SkyRL checkout so SkyRL's own `tool.uv` dependency overrides are honored and installs this repo into the same environment. It renders `trainer.strategy=megatron`, Megatron TP/PP/CP/EP settings, vLLM's `mp` distributed executor backend, vLLM MoE expert parallelism, and `trainer.algorithm.use_kl_loss=false`, matching SkyRL's router replay requirements. Harbor DOMDiff R3 defaults to `H100:8`, matching SkyRL's Moonlight router replay recipe. A100 40GB overrides can reach Harbor rollout and DOMDiff reward scoring, but need CPU optimizer offload for the Megatron optimizer step; the CLI prints a warning and renders offload before paid A100 40GB Harbor R3 launches. The GPU count is rendered from the accelerator request, so the container does not depend on SkyPilot host-only shell variables. Inside that Google GPU container, `w8-biayn harbor prepare-data` writes SkyRL parquet files and `w8_biayn.integrations.skyrl_harbor_main` registers the `harbor-domdiff` SkyRL-Gym environment inside SkyRL's Ray entrypoint before training begins.
-
-Run R3 with a GCP-hosted DOMDiff reward VM only when you want the reward host to live in GCP:
+Create the TP4/PP1/EP8 Megatron checkpoint:
 
 ```bash
-uv run w8-biayn launch r3 \
-  --with-domdiff \
-  --benchmark webvoyager-domdiff-heldout \
-  --credentials .gcp-service-account.json
+bash scripts/convert_checkpoint.sh
 ```
 
-The rendered config enables routed expert capture and MoE routing replay:
+The default output is:
 
-- `generator.inference_engine.enable_return_routed_experts=true`
-- `trainer.policy.megatron_config.moe_enable_routing_replay=true`
-- `trainer.ref.megatron_config.moe_enable_routing_replay=true`
+```text
+/root/models/GLM-4.7-Flash_torch_dist_tp4_pp1_ep8
+```
 
-## DOMDiff Rewards
-
-`w8-biayn` uses the prebuilt image `ghcr.io/wootzapp/android-world-domdiff:daytona-92000b7` by default. It does not vendor AndroidWorld, WootzApp, or browser source code into this repository.
-
-The fastest development path uses a local Docker image and quick tunnels:
+## SFT
 
 ```bash
-uv run w8-biayn doctor --domdiff
-uv run w8-biayn domdiff local up --image android-world-domdiff:local
-uv run w8-biayn domdiff local verify
-uv run w8-biayn domdiff local logs
-uv run w8-biayn domdiff local down
+bash examples/sft.sh
 ```
 
-`domdiff local up` starts the local Android/WootzApp container with KVM, starts the ChromiumRL reward service locally on `127.0.0.1:8080`, publishes a Cloudflare quick tunnel for reward HTTP, and writes state/logs under `.w8-biayn/domdiff-local/<run-id>/`. This path does not push Docker layers or copy browser source. Use `--publish-cdp` only when you need a temporary CDP tunnel for debugging. Pass only Cloudflare or otherwise publicly reachable tunnel URLs to remote SkyPilot runs.
+Runs are written under:
 
-For Harbor tasks, the browser preview runs inside a Docker task container on the GCP trainer VM. Each SkyRL trajectory gets a unique task container name so parallel samples cannot remove or overwrite each other's verifier files. The task verifier starts its own Cloudflare quick tunnel for that preview URL and sends the preview URL to the local ChromiumRL reward service through `CHROMIUMRL_API_URL`. This keeps the DOMDiff image local while still allowing GCP task containers and SkyRL to evaluate the same browser state.
+```text
+.glm47-posttraining/miles/glm47-h100-cpp-perf/runs/
+```
 
-The GCP-hosted DOMDiff lifecycle remains available for remote reward hosting. It creates one temporary GCP Compute VM with nested virtualization, starts the prebuilt Android/WootzApp container, copies in only the small `w8_biayn.rewards` adapter, publishes Cloudflare quick tunnels for reward HTTP and CDP, and writes state/logs under `.w8-biayn/domdiff/<run-id>/`.
+Each run contains the prepared dataset, training log, VRAM trace, receipt,
+LoRA checkpoints, and W&B artifact manifest.
 
-When the reward image is local-only, use Artifact Registry instead of copying source or saving image tarballs:
+## GRPO
+
+Start GRPO from an SFT adapter:
 
 ```bash
-uv run w8-biayn domdiff push-image \
-  --source-image android-world-domdiff:local \
-  --credentials .gcp-service-account.json
+export MILES_LORA_ADAPTER_PATH=/workspace/assets/adapters/sft
+bash examples/grpo.sh
 ```
 
-The command creates `us-central1-docker.pkg.dev/<project>/w8-biayn/android-world-domdiff:<tag>` by default, where `<tag>` is `local-<image-id>` unless `--tag` is supplied. `domdiff smoke`, `domdiff up`, and `launch r3 --with-domdiff` also accept `--local-reward-image android-world-domdiff:local`; they push the local image and then pass the Artifact Registry URI to the GCP reward VM. The remote VM logs in to Artifact Registry with `.gcp-service-account.json` before `docker pull`.
+The launcher prepares a serving-compatible adapter, starts SGLang across all
+eight H100s, performs C++ reward scoring, updates the LoRA policy, synchronizes
+the adapter, evaluates the checkpoint, and publishes the run results.
 
-Useful commands:
+The default GRPO schedule uses 32 prompts, 8 samples per prompt, 100 rollouts,
+evaluation every 20 rollouts, and checkpointing every 10 rollouts.
+
+## Evaluate
+
+Run the base-model evaluation on the complete held-out set:
 
 ```bash
-uv run w8-biayn domdiff local up --image android-world-domdiff:local
-uv run w8-biayn domdiff local smoke --image android-world-domdiff:local
-uv run w8-biayn launch r3 --with-local-domdiff --benchmark webvoyager-domdiff-heldout
-uv run w8-biayn domdiff push-image --source-image android-world-domdiff:local
-uv run w8-biayn domdiff up
-uv run w8-biayn domdiff verify
-uv run w8-biayn domdiff logs
-uv run w8-biayn domdiff down
+PYTHONPATH=src python3 scripts/evaluate.py \
+  --data-dir .glm47-posttraining/assets/data \
+  --model /root/models/GLM-4.7-Flash \
+  --output-dir .glm47-posttraining/eval/base \
+  --label base \
+  --tp-size 4 \
+  --batch-size 32 \
+  --temperature 0 \
+  --top-p 1 \
+  --max-tokens 1536 \
+  --attention-backend flashinfer \
+  --apply-chat-template \
+  --chat-template-kwargs '{"enable_thinking": false}' \
+  --score-workers 32
 ```
 
-The local smoke tears local processes down by default. Use `--keep-running` only when debugging or when the following GCP training run needs the tunnels to stay alive. The GCP-hosted smoke tears the VM down by default; use `--keep` only when debugging and then run `uv run w8-biayn domdiff down --run-id <run-id>`.
-
-## Benchmarks
-
-The pitch needs a scorecard, not just infrastructure. List the current benchmark ladder with:
+Run the same evaluation with the SFT adapter:
 
 ```bash
-uv run w8-biayn benchmarks list
+PYTHONPATH=src python3 scripts/evaluate.py \
+  --data-dir .glm47-posttraining/assets/data \
+  --model /root/models/GLM-4.7-Flash \
+  --adapter .glm47-posttraining/assets/adapters/sft \
+  --output-dir .glm47-posttraining/eval/sft \
+  --label sft \
+  --tp-size 4 \
+  --batch-size 32 \
+  --temperature 0 \
+  --top-p 1 \
+  --max-tokens 1536 \
+  --attention-backend flashinfer \
+  --apply-chat-template \
+  --chat-template-kwargs '{"enable_thinking": false}' \
+  --lora-target-modules q_a_proj,kv_a_proj_with_mqa,o_proj,gate_proj,up_proj,down_proj \
+  --experts-shared-outer-loras \
+  --lora-use-virtual-experts \
+  --score-workers 32
 ```
 
-Recommended order:
+Evaluation writes generated samples, scored records, an aggregate summary,
+quality metrics, and a run receipt under the selected output directory. Add
+`--wandb-project glm47-pie-cpp-posttraining --wandb-timing-status verified`
+to either command to publish the same metrics and sample tables to W&B.
 
-- `miniwob-smoke`: cheapest SkyPilot/SkyRL end-to-end check.
-- `domdiff-local-live`: proves local KVM, WootzApp CDP, the reward quick tunnel, and reward service health without pushing the image.
-- `webvoyager-domdiff-heldout`: primary browser-use DOMDiff benchmark for live no-anti-bot web tasks.
-- `harbor-domdiff-browser-swe`: two packaged Harbor browser/SWE preview tasks with definitive DOMDiff rubrics; task containers run on the GCP trainer VM and publish previews back to the laptop-local reward service.
-- `webarena-browsergym`: reproducible self-hosted web benchmark through BrowserGym.
-- `androidworld-transfer`: mobile transfer check for the claim that browser-use RL generalizes to app UI.
+### Aider Polyglot C++
 
-## Architecture
+This lane asks whether targeted supervised data and executable-reward training
+improve GLM-4.7-Flash on repository edits. Every reported score uses the same
+fixed 26-task C++ set, whole-file edit format, temperature `0.7`, top-p `1.0`,
+and at most two attempts. Pass@1 measures the first answer. Pass@2 measures
+whether the task passes after compiler or test feedback. The benchmark is
+pinned to Aider commit `5dc9490bb35f9729ef2c95d00a19ccd30c26339c` and
+Polyglot commit `7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f`.
 
-```mermaid
-flowchart LR
-  user[User / Operator] --> cli[w8-biayn CLI]
-  cli --> doctor[doctor / service-account checks]
-  cli --> sa[.gcp-service-account.json scoped env]
-  cli --> render[SkyPilot YAML renderer]
-  cli --> data[BrowserGym dataset prep]
-  cli --> bench[benchmark scorecard]
-  cli --> harbor[Harbor task commands]
-  cli --> domdiff_local[Local DOMDiff lifecycle]
-  cli --> domdiff_gcp[GCP DOMDiff lifecycle]
-  cli --> gar[Artifact Registry image push]
-  cli --> upstreams[Ignored upstream clones]
+The machine-readable ledger is
+[`docs/aider_posttraining_runs.json`](docs/aider_posttraining_runs.json).
+All project-tracked Aider dataset lineages are preserved in the private,
+manual-approval
+[`glm47-aider-posttraining-data`](https://huggingface.co/datasets/TokenBender/glm47-aider-posttraining-data/tree/0f0f69346eaeeb13401e57863efd33cc501e0922)
+catalog. Evaluator-only histories and result JSONs are separately preserved in
+[`glm47-aider-fixed26-responses`](https://huggingface.co/datasets/TokenBender/glm47-aider-fixed26-responses/tree/d817c418b29eae23a97a83c70c896b56296b330c).
+Both repositories are private, manually gated, and pinned here to revisions
+that passed a file-by-file authenticated round trip.
 
-  upstreams --> rllm[rLLM pinned source]
-  upstreams --> skyrl[SkyRL pinned source]
-
-  sa --> sky[SkyPilot]
-  render --> sky
-  sky --> gcp[GCP trainer VM]
-  gcp --> setup[Remote trainer setup]
-  setup --> skyrl_remote[SkyRL trainer]
-  setup --> browsergym[BrowserGym envs]
-  setup --> gpu_container[Google GPU Docker container]
-  gpu_container --> skyrl_harbor[w8_biayn SkyRL Harbor Ray entrypoint]
-  skyrl_harbor --> harbor_env[harbor-domdiff SkyRL-Gym env]
-  harbor_env --> task_docker[GCP Harbor task containers]
-  task_docker --> preview_tunnels[Task preview quick tunnels]
-  skyrl_remote --> adapter[w8_biayn BrowserGymEnv]
-  adapter --> browsergym
-  domdiff_local --> local_image[Local android-world-domdiff image]
-  local_image --> local_container[Local Android/WootzApp container]
-  local_container --> local_reward[w8_biayn ChromiumRL service on localhost]
-  local_reward --> tunnels[Cloudflare quick tunnels]
-  preview_tunnels --> local_reward
-  domdiff_gcp --> reward_vm[GCP nested-virt reward VM]
-  gar --> artifact_image[Artifact Registry DOMDiff image]
-  reward_vm --> artifact_image
-  reward_vm --> gcp_reward[w8_biayn reward adapter on VM]
-  gcp_reward --> tunnels
-  tunnels --> skyrl_remote
-  skyrl_remote --> checkpoints[Checkpoints / exports]
-  checkpoints --> gcs[GCS artifact bucket]
-```
-
-## Smoke Workflow
-
-```mermaid
-sequenceDiagram
-  participant U as User
-  participant CLI as w8-biayn
-  participant SA as Service-account JSON
-  participant DO as Local Docker
-  participant CF as Cloudflare Quick Tunnels
-  participant SKY as SkyPilot
-  participant VM as GCP Trainer VM
-  participant RW as Reward Adapter
-  participant SRL as SkyRL
-  participant BG as BrowserGym
-  participant GPU as Google GPU Container
-  participant HT as Harbor Task Container
-
-  U->>CLI: doctor --cloud --domdiff
-  CLI->>SA: read project_id and build scoped credential env
-  CLI->>SKY: sky check gcp with service-account env
-  CLI->>DO: inspect android-world-domdiff:local and /dev/kvm
-  SKY-->>CLI: GCP enabled or IAM blocker
-  U->>CLI: domdiff local up --image android-world-domdiff:local
-  CLI->>DO: run local Android/WootzApp container
-  CLI->>RW: start local reward service with CDP_URL=ws://localhost:9224
-  CLI->>CF: publish reward quick tunnel
-  CF-->>CLI: chromiumrl_url
-  U->>CLI: launch r3 --chromiumrl-url ...
-  CLI->>CLI: render .w8-biayn/rendered/r3.sky.yaml
-  CLI->>SKY: sky launch -y --down
-  SKY->>VM: provision H100:8 VM for Harbor R3, A100:4 for lighter paths
-  VM->>VM: install uv, clone SkyRL, install package
-  VM->>CLI: run w8-biayn data prepare / benchmark setup
-  VM->>SRL: start SkyRL trainer entrypoint
-  SRL->>BG: rollout through BrowserGymEnv
-  SRL->>RW: call DOMDiff reward service when configured
-  BG-->>SRL: observations and rewards
-  RW-->>SRL: DOMDiff reward metrics
-  U->>CLI: launch r3 --benchmark harbor-domdiff-browser-swe --with-local-domdiff
-  CLI->>SKY: sky launch Harbor R3 YAML
-  SKY->>VM: provision GPU VM
-  VM->>GPU: run Google PyTorch GPU container with host Docker socket
-  GPU->>SRL: start skyrl_harbor_main
-  SRL->>HT: run harbor-domdiff env and task Docker container
-  HT->>CF: publish task preview quick tunnel
-  HT->>RW: request DOMDiff score through CHROMIUMRL_API_URL
-  RW-->>SRL: rubric reward
-  SRL-->>VM: logs, checkpoints, exports
-  SKY-->>U: stream logs
-  SKY->>VM: tear down after successful job
-  U->>CLI: domdiff local down
-  CLI->>CF: stop quick tunnels
-  CLI->>DO: stop local container unless --keep-container
-```
-
-## Development
-
-Follow [AGENTS.md](AGENTS.md). Any change that affects setup, cloud behavior, CLI UX, or pipeline flow must update this README, the Mermaid diagrams, and the relevant skills.
-
-Run before handoff:
+Approved identities can download and reverify those exact snapshots with:
 
 ```bash
-uv run --extra dev pytest
-uv run python -m compileall src tests
+python3 scripts/download_assets.py aider-data --output-root /workspace/assets
+python3 scripts/download_assets.py aider-responses --output-root /workspace/assets
+```
+
+#### Progress ledger
+
+| Stage | Training data | Pass@1 | Pass@2 | Well formed | Total tokens | Evidence |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Base | No task-specific training | 0/26 | 4/26 | 26/26 | 2,212,419 | [Model](https://huggingface.co/zai-org/GLM-4.7-Flash/tree/7dd20894a642a0aa287e9827cb1a1f7f91386b67) · [responses](https://huggingface.co/datasets/TokenBender/glm47-aider-fixed26-responses/tree/d817c418b29eae23a97a83c70c896b56296b330c/evals/base-fixed26-20260711) |
+| SFT v1 | 401 source / 321 train / 320 consumed | 1/26 | 5/26 | 26/26 | 1,732,287 | [Data](https://huggingface.co/datasets/TokenBender/glm47-aider-posttraining-data/tree/0f0f69346eaeeb13401e57863efd33cc501e0922/datasets/sft-v1-321) · [responses](https://huggingface.co/datasets/TokenBender/glm47-aider-fixed26-responses/tree/d817c418b29eae23a97a83c70c896b56296b330c/evals/sft-v1-fixed26-20260718) · [W&B](https://wandb.ai/ahm-rimer/glm47-aider-v1-sft/runs/glm47-aider-v1-sft-20260717T130336Z) |
+| SFT v2 | 1,211 packaged / 1,184 consumed | 1/26 | 6/26 | 25/26 tasks | 1,582,781 | [Data](https://huggingface.co/datasets/TokenBender/glm47-aider-posttraining-data/tree/0f0f69346eaeeb13401e57863efd33cc501e0922/datasets/sft-v2-1211) · [responses](https://huggingface.co/datasets/TokenBender/glm47-aider-fixed26-responses/tree/d817c418b29eae23a97a83c70c896b56296b330c/evals/sft-v2-fixed26-20260719) · [W&B](https://wandb.ai/ahm-rimer/glm47-aider-v1-sft/runs/glm47-aider-1211-sft-20260718T192250Z) |
+| SFT v3 | 530 packaged / 520 consumed | 0/26 | **7/26** | 26/26 | 1,611,304 | [Data](https://huggingface.co/datasets/TokenBender/glm47-aider-posttraining-data/tree/0f0f69346eaeeb13401e57863efd33cc501e0922/datasets/sft-v3-complement-530) · [responses](https://huggingface.co/datasets/TokenBender/glm47-aider-fixed26-responses/tree/d817c418b29eae23a97a83c70c896b56296b330c/evals/sft-v3-fixed26-20260721) · [W&B](https://wandb.ai/ahm-rimer/glm47-aider-v1-sft/runs/glm47-aider-complement-530-sft-20260721) |
+| RL v2 | 169 train + 22 monitor; 11 updates, about 2.08 epochs | 1/26 | 6/26 | 26/26 | 1,650,420 | [Data](https://huggingface.co/datasets/TokenBender/glm47-aider-posttraining-data/tree/0f0f69346eaeeb13401e57863efd33cc501e0922/datasets/rl-v2-shadow-169) · [response receipt](https://huggingface.co/datasets/TokenBender/glm47-aider-fixed26-responses/tree/d817c418b29eae23a97a83c70c896b56296b330c/evals/rl-v2-iter10-fixed26-20260722) |
+
+SFT v3 is the strongest completed assisted result: 7/26 versus the base
+model's 4/26, a 75% relative increase. The repaired RL run restores one
+first-attempt pass and preserves valid formatting, but does not exceed SFT v3
+on pass@2. This result is consistent with the working hypothesis that the lane
+is limited by training duration and high-signal data coverage, but the
+fixed-26 experiment does not prove that diagnosis by itself.
+
+An earlier reward-parser trial is intentionally excluded from the table
+because it produced no comparable fixed-26 receipt. It exposed terminal-token
+handling that was corrected with skipped special tokens and explicit stop IDs
+before RL v2.
+
+#### Dataset and checkpoint identity
+
+Large datasets and checkpoints are not stored in Git. The gated data catalog
+contains 19 named dataset, candidate, rejection, and audit entries. Each entry
+has a machine-readable `trainable` flag, status, split semantics, file hashes,
+and exclusions; rejected and audit corpora are preserved without being
+silently presented as positive training data. A reproduction must use the
+exact catalog revision and match these identities before launching.
+
+The 253-task RL shadow runtime-oracle is package `v1` at
+[`d8f86f752685d5ddc6cece2a08ea8851b395ee83`](https://huggingface.co/datasets/TokenBender/glm47-aider-polyglot-cpp-shadow/tree/d8f86f752685d5ddc6cece2a08ea8851b395ee83).
+Its deterministic archive SHA-256 is
+`e89d0f6b5ee78796a5519f1ab6130cc119837bedca456c1fa4b835a19e026714`,
+its source-manifest SHA-256 is
+`002993b94ddf85e23863e22484459df4b724d91204e5e48c37904a1f34748f00`,
+and its canonical source-tree SHA-256 is
+`a8bb8030f7ec287eee4f5c19146374d6722ec5af310cad632ed5938e7280f686`.
+`scripts/download_assets.py aider-shadow` verifies the published checksums,
+rejects unsafe archive members, and requires all 253 tasks before extraction is
+accepted. The archive contains private rubrics and hidden executable tests, so
+its approval boundary is narrower than the ordinary training-data catalog:
+only RL runtime and service identities should receive access. The Git image
+explicitly excludes `rubrics/`; Modal and Lium consume only the controlled
+extracted asset path.
+
+The published package above is the historical schema-v1 archive. New source
+materialization requires a schema-v2 private archive with canonical
+`.reference/` solutions and mandatory C++17/C++20 oracle certification. The
+legacy archive is intentionally rejected by the new admission gate until that
+replacement artifact is independently reviewed and checksum-pinned. See
+[Aider Shadow-Task Oracle Certification](docs/aider-oracle-certification.md).
+
+| Stage | Dataset identity | Checkpoint or adapter |
+| --- | --- | --- |
+| SFT v1 | Source archive SHA-256 `2efe714c454de7ba1c5fd523f5849b3c6c9af65e8e5ca5bf4cf438017fb1e03a`; inner 401-row JSONL SHA-256 `2ddfe6966c828007f7d6c439e51bfaf07c8959dddc4423ceadb602dc3d49517b` | `glm47-runs:/glm47-aider-v1-sft-20260717T130336Z/checkpoints/sft_lora_r16/iter_0000009/adapter` |
+| SFT v2 | Train JSONL SHA-256 `13219cae85551714d4280b60600bb7ef5336dffda54698340ba40f3405ccd51b` | `glm47-runs:/glm47-aider-1211-sft-20260718T192250Z/checkpoints/sft_lora_r16/iter_0000036/adapter` |
+| SFT v3 | Train JSONL SHA-256 `805aa59bbc936ee20687a293ef47d2fb9bcaee12419c6539ecd6180dfab02089` | `glm47-runs:/glm47-aider-complement-530-sft-20260721/checkpoints/sft_lora_r16/iter_0000025/adapter` |
+| RL v2 | Manifest SHA-256 `a7e54c0245b97ae78f9b2fa57ff5278844585cf03004254137b6cfc8e91ef157`; train JSONL SHA-256 `b72394ab603b4b6faf22370ea70605446f112ab50c883eb61e308e2dd9ab4dd2` | Merged start adapter SHA-256 `dbea7d3e2d6603f278b94c6be134bca83bb5f0ebdc4840eb53898ec5b3affb91`; final adapter SHA-256 `046a1018b605aa29f8b8c4f2677f47ce55489105f6766155f4c009798f48abe2` |
+
+The same data revision also maps, without omission, the heuristic-32,
+high-confidence-14, Signal-v2, Signal-v3, Gold-v4, reverify-715, raw-concat,
+Combined-v5, Pass1-600, both 253-task RL materializations, the difficulty
+filter, the 169-task RL subset, and their audit/build ledgers.
+`dataset_catalog_paths` in the progress ledger is the canonical
+ID-to-Hugging-Face path map. Source licenses remain an independent approval
+condition: private gating preserves data but does not grant redistribution
+rights.
+
+The data root contract is:
+
+```text
+<data-root>/manifest.json
+<data-root>/sft/train.jsonl                 # SFT
+<data-root>/grpo/train.jsonl                # RL
+<data-root>/eval/train_monitor.jsonl        # RL monitor
+```
+
+After the catalog download above, the SFT v3 and RL v2 data roots are,
+respectively, `/workspace/assets/aider-data/datasets/sft-v3-complement-530/data`
+and `/workspace/assets/aider-data/datasets/rl-v2-shadow-169/data`.
+
+#### Reproduce SFT v1-v3
+
+Use one epoch and disable automatic PIE data rebuilding. Set the batch size to
+`32` for SFT v1 and v2, or `20` for SFT v3. Use a fresh run ID for every
+attempt.
+
+```bash
+export MILES_CPP_DATA_DIR=<data-root>
+export MILES_CPP_AUTO_PREPARE_DATA=0
+export MILES_SFT_NUM_EPOCH=1
+export MILES_ROLLOUT_BATCH_SIZE=<32-or-20>
+export MILES_GLOBAL_BATCH_SIZE=<32-or-20>
+export MILES_RUN_ID=<fresh-run-id>
+export MILES_WANDB_PROJECT=glm47-aider-v1-sft
+export MILES_WANDB_GROUP="${MILES_RUN_ID}"
+export MILES_WANDB_RUN_ID="${MILES_RUN_ID}"
+bash examples/sft.sh
+```
+
+The loader consumes complete batches. That is why the measured counts are 320
+of 321 rows for SFT v1, 1,184 of 1,211 for SFT v2, and 520 of 530 for SFT v3.
+Prepare a serving adapter with `scripts/prepare_grpo_adapter.py` before SGLang
+evaluation; it preserves the source adapter and removes the auxiliary
+next-token-prediction layer from the serving copy.
+
+#### Reproduce repaired RL v2
+
+The recorded run used source commit
+`c5cb63f15166ee3fdcf52dc2a882504758a594cd`, eight H100 GPUs, rank-32 LoRA,
+11 updates, rollout batch 32, eight samples per prompt, learning rate `5e-7`,
+KL coefficient `0.02`, temperature `0.7`, skipped special tokens, and stop IDs
+`154820 154827 154829`. W&B was deliberately offline for this run.
+
+Place the verified inputs at:
+
+```text
+/workspace/assets/prepared-aider-169
+/workspace/assets/merged-1211-530-r32
+/workspace/assets/aider-shadow/tasks/aider_polyglot_cpp_shadow
+/workspace/models/GLM-4.7-Flash
+/workspace/models/GLM-4.7-Flash_torch_dist_tp4_pp1_ep8
+```
+
+Then run the checked-in, hash-gated specification with a fresh ID:
+
+```bash
+export GLM47_REPRO_RUN_ID=glm47-aider-grpo169-r32-2ep-repro-$(date -u +%Y%m%dT%H%M%SZ)
+bash examples/lium/aider_grpo_2ep.sh
+```
+
+The script refuses to start when the RL manifest, train JSONL, or merged source
+adapter does not match the recorded SHA-256 values.
+
+#### Reproduce the fixed-26 evaluation
+
+Build the pinned runtime image from the recorded training commit, prepare the
+exact benchmark checkouts, and run two TP4 shards on one 8x H100 node:
+
+```bash
+git worktree add /workspace/glm47-c5 \
+  c5cb63f15166ee3fdcf52dc2a882504758a594cd
+docker build -t glm47-fixed:c5cb63f /workspace/glm47-c5
+
+export GLM47_EVAL_ROOT=/workspace/eval-final-iter10
+git clone https://github.com/Aider-AI/aider.git "${GLM47_EVAL_ROOT}/aider"
+git -C "${GLM47_EVAL_ROOT}/aider" checkout \
+  5dc9490bb35f9729ef2c95d00a19ccd30c26339c
+git clone https://github.com/Aider-AI/polyglot-benchmark.git \
+  "${GLM47_EVAL_ROOT}/aider/tmp.benchmarks/polyglot-benchmark"
+git -C "${GLM47_EVAL_ROOT}/aider/tmp.benchmarks/polyglot-benchmark" checkout \
+  7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f
+python3 -m venv "${GLM47_EVAL_ROOT}/aider-venv"
+"${GLM47_EVAL_ROOT}/aider-venv/bin/pip" install -e \
+  "${GLM47_EVAL_ROOT}/aider[dev]"
+
+export GLM47_EVAL_TRAIN_RUN_ID=<training-run-id>
+export GLM47_EVAL_ADAPTER_PATH=<iter-10-adapter-path>
+export GLM47_EVAL_ADAPTER_SHA256=<adapter-model-sha256>
+python3 examples/lium/aider_fixed26_eval.py
+```
+
+The evaluator refuses stale result directories, verifies the adapter and both
+benchmark commits, runs the two 13-task shards independently, and writes a
+merged receipt only after all 26 unique task identities are present.
+
+#### Reproducibility boundary
+
+The repository versions the code, exact configuration, hashes, progress
+ledger, publication receipt, and final RL receipt. Training/audit data and
+fixed-26 response evidence are in separate private, manually gated Hugging
+Face dataset repositories. Twelve evaluations have all 26 chat histories and
+26 result JSONs; the official RL v2 iter-10 entry is receipt-only because its
+raw transcripts did not survive. Benchmark trees and hidden tests were not
+copied into the response repository. The runtime-oracle shadow corpus remains
+separately gated at the pinned revision above. The base model is public at its
+pinned revision. The recorded RL v2 W&B directory was offline and must be
+synced separately if a web run is required.
+
+#### Modal shadow-data alternative
+
+The Modal path trains on up to 253 shadow tasks backed by controlled rubrics,
+private canonical references, and hidden executable tests. The official fixed
+26 remain external and evaluation-only. Prepare the pinned runtime-oracle corpus once per
+`glm47-assets` volume:
+
+```bash
+modal run examples/modal/modal_app.py::prepare_aider_shadow_asset
+```
+
+That command verifies the immutable Hugging Face revision and published
+checksums before extraction. It does not need to be repeated for every run.
+Routine continuations should use an already prepared, hash-gated dataset. This
+one-update command starts from SFT v3, the strongest measured checkpoint:
+
+```bash
+modal run examples/modal/modal_app.py::aider_grpo \
+  --run-id glm47-aider-sftv3-r16-one-update-YYYYMMDD \
+  --adapter-path /workspace/runs/glm47-aider-complement-530-sft-20260721/checkpoints/sft_lora_r16/iter_0000025/adapter \
+  --adapter-sha256 f1ea45bc327dc6e28d0287aea75c6b691e99d2ec2f7fdb7f07bbbf5ccd6cf36a \
+  --data-dir /workspace/assets/prepared-aider-169 \
+  --lora-rank 16 \
+  --lora-alpha 32 \
+  --num-rollout 1
+```
+
+Rebuild from all 253 source tasks only when intentionally creating a new
+prepared dataset. In that case omit `--data-dir`; the builder requires all 253
+private references to pass the complete Weighted45 policy exactly three times
+under both C++17 and C++20 before materialization. Per-task receipts remain in
+the generated validation directory, while `.reference/` files are never copied
+into model-facing tasks or prompts.
+
+For the fixed-26 Modal evaluator, pass the expected task count and LoRA rank
+when they differ from the shadow defaults:
+
+```bash
+GLM47_EXPECTED_TRAINING_TASK_COUNT=169 \
+GLM47_EVAL_LORA_RANK=32 \
+modal run examples/modal/aider_eval_app.py --parallel \
+  --adapter-path /runs/<run>/checkpoints/grpo_lora_r16/iter_<N>/adapter \
+  --expected-adapter-sha256 <checkpoint-sha256> \
+  --expected-data-manifest-sha256 <manifest-sha256> \
+  --run-id <fresh-fixed26-run-id>
+```
+
+## Repository
+
+```text
+Dockerfile                         H100 runtime
+examples/sft.sh                    canonical SFT configuration
+examples/grpo.sh                   canonical GRPO configuration
+examples/lium/aider_grpo_2ep.sh    hash-gated repaired-RL reproduction
+examples/lium/aider_fixed26_eval.py  two-shard fixed-26 Lium evaluator
+examples/modal/modal_app.py        Modal 8x H100 reproduction
+examples/modal/aider_eval_app.py   provenance-gated fixed-26 Aider evaluation
+docs/aider_posttraining_runs.json  machine-readable Aider progress ledger
+docs/receipts/                     immutable measured evaluation receipts
+scripts/convert_checkpoint.sh      TP4/PP1/EP8 conversion
+scripts/download_assets.py         verified Hugging Face asset download
+scripts/package_aider_shadow.py    deterministic Aider shadow archive builder
+scripts/publish_aider_data_catalog.py  gated data/evaluation publication
+scripts/evaluate.py                held-out generation and scoring
+scripts/prepare_grpo_adapter.py    serving adapter preparation
+scripts/create_grpo_training_gate.py  Aider GRPO checkpoint provenance gate
+scripts/publish_results.py         W&B results publishing
+src/glm47_posttraining/            GLM-4.7 Miles integrations and rewards
 ```

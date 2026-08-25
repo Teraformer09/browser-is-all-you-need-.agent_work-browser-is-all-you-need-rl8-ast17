@@ -1,0 +1,23 @@
+.git
+.glm47-posttraining
+.pytest_cache
+.ruff_cache
+.venv
+.w8-biayn
+artifacts
+rubrics
+wandb
+updated task
+docs
+tests
+dataset/jsonls
+dataset/registry
+dataset/reports
+dataset/tasks
+dataset/configs/*
+!dataset/configs/glm47-flash-tokenizer-manifest.json
+!dataset/configs/glm47-flash-chat-template.jinja
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.log
