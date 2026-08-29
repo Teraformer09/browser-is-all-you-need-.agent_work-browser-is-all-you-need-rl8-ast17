@@ -1,4 +1,4 @@
-# Thirty-update, 67-environment GRPO warm-started from the best saved
+# Thirty-update, 73-environment GRPO warm-started from the best saved
 # Phone Number GRPO checkpoint (iter 14). Infrastructure and trainer controls
 # are preserved from the successful Phone Number run.
 name: multi-env-strange-global-grpo30
@@ -42,7 +42,7 @@ envs:
   MILES_CUSTOM_RM_PATH: Reward_GRPO.multi_env_grpo.reward_func
   MILES_REWARD_PREFLIGHT_MODULE: Reward_GRPO.multi_env_grpo
   MILES_EXPECTED_DATASET_KIND: aider-polyglot-cpp-shadow-grpo
-  MILES_EXPECTED_TRAIN_COUNT: "67"
+  MILES_EXPECTED_TRAIN_COUNT: "73"
   MILES_EVAL_NAME: multi_env_strange_monitor
   MILES_NUM_ROLLOUT: "30"
   MILES_ROLLOUT_BATCH_SIZE: "8"
@@ -86,7 +86,7 @@ envs:
   MILES_WANDB_PROJECT: glm47-multi-env-strange-grpo
   MILES_WANDB_JOB_TYPE: grpo30
   WANDB_JOB_TYPE: grpo30
-  WANDB_TAGS: multi-env,phone-number-iter14,67-envs,17-topics,global-cpp,gcp,skypilot,8xh100,thinking,strange-verifiers
+  WANDB_TAGS: multi-env,phone-number-iter14,73-envs,17-topics,global-cpp,gcp,skypilot,8xh100,thinking,strange-verifiers
 
 secrets:
   WANDB_API_KEY: null
@@ -304,7 +304,7 @@ run: |
     echo "reward_func=${MILES_CUSTOM_RM_PATH}"
     echo "source_run=phone-number-kernel12-grpo20-spot-20260822-102653"
     echo "source_iteration=14"
-    echo "verifier_gate=multi-env-strange-global-67-environments-gcc13.3-v2"
+    echo "verifier_gate=multi-env-strange-global-73-environments-gcc13.3-v2"
     echo "thinking=true"
   } > "${artifact_root}/run_status.txt"
   echo "MULTI_ENV_STRANGE_GLOBAL_GRPO30_ARTIFACTS_PRESERVED ${artifact_root}"

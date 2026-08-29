@@ -1,4 +1,4 @@
-"""Rebuild trusted manifests for the five Midband-RL-v2 0/4 tasks."""
+"""Rebuild trusted manifests for the four tasks using global C++ verifiers."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ FIXTURES = ROOT / "multi_env_fixtures"
 OUTPUT = ROOT / "multi_env_global_manifests"
 TASKS = {
     "binary-search-tree": ["binary_search_tree.cpp", "binary_search_tree.h"],
-    "kindergarten-garden": ["kindergarten_garden.cpp", "kindergarten_garden.h"],
     "linked-list": ["linked_list.cpp", "linked_list.h"],
     "meetup": ["meetup.cpp", "meetup.h"],
     "zebra-puzzle": ["zebra_puzzle.cpp", "zebra_puzzle.h"],

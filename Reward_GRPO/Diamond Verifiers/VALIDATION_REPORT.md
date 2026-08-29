@@ -1,71 +1,56 @@
-# Diamond Verifier Validation Report
+# Diamond verifier final validation report
 
-| Report field | Value |
-|---|---|
-| Topic | Diamond |
-| Source evaluation | `execution-bank-RL-v2-think-r2/fixed26-mt2-4x-20260818` |
-| Source checkpoint | `execution-bank-RL-v2-think-r2/checkpoints/grpo_lora_r16/iter_0000019/adapter` |
-| Source outcomes | pass@1 `0/4`; pass by turn 2 `0/4`; 3 context-exhausted trials |
-| Validation image | `glm47-reward-grpo-bank-account@sha256:e4d1090d07cab73e5c4137637beccebe1dac0f6aa440e7d4cbfc466c4f226932` |
-| Compiler | GCC `13.3.0`; existing Policy E10 evidence uses pinned Clang `18.1.3` |
-| Policies and kernels | 10 policy/verifier pairs; 34 source kernels; 44 complete-campaign kernels |
-| Verifier-package readiness | `READY` for the pinned canonical Diamond task |
-| Live GRPO readiness | `CONDITIONALLY READY`: E05 and E06 must jointly gate semantic success; E07/E08 need authenticated bundles |
-| Validation date | 2026-08-23 |
+The final Diamond package contains six independently executable policies and one aggregate runner. C01-C05 cover build, API, integration, shape, state, geometry, full-domain bytes, and runtime safety; C06 authenticates the protected task assets and runs the complete official suite.
 
-## Step 1: Replay real model outputs against the current verifier
-
-The audit preserved both turns from all four Midband-RL-v2 Diamond trials, for eight exact candidate snapshots. The failures cover unsigned spacing underflow, filled centers, a `char`/`int` template mismatch, wrong width and glyph geometry, a no-edit response that retained the wrong API, inverted outer spacing, a warning-as-error failure, and duplicated or malformed rows.
-
-The unchanged static replay layer E01–E06 plus E09 classified all eight snapshots as agreement-fails. There were zero missed failures, zero false restrictions, zero evaluator-invalid samples, and no source mutation; E05 and E06 rejected every semantic failure, while the auxiliary vectors retained useful compile/API partial credit where appropriate. This evidence does not justify another Diamond policy.
+Diamond was selected because the four midband-rl-v2 iter-19 evaluations recorded 0/4 pass@1 and 0/4 success by turn two, the weakest observed task. The final package now rejects every tested fault, accepts every tested valid implementation, and defaults to the complete strict contract while retaining official-only mode for compatibility analysis.
 
 | Component or category | Role or failure pattern | Evidence or current status | How to verify | Files, controls, or next action |
-|---|---|---|---|---|
-| Source corpus | Exact Midband outputs | PASS: 8 snapshots from 4 trials; all candidate hashes pinned | Rehash `validation/cases/midband_rl_v2_*` | Manifest SHA-256 `b5e2be0bae7950fc65a38d76147d2c4c7e6586852fa1dd5d1a7ff61263eae385` |
-| Trial 1 turn 1 | Unsigned spacing underflow and invalid allocation | FAIL: E05, E06, and E09 reject | Replay the saved source | Structural E01–E04 remain positive partial evidence |
-| Trial 1 turn 2 | Wrong glyph placement and filled center | FAIL: E05, E06, and E09 reject | Replay the saved source | Semantic terminal boundary is reached |
-| Trial 2 turn 1 | `char`/`int` `min`/`max` compile mismatch | FAIL: E01–E06 and E09 reject | Replay the saved source | Compile/API and semantic layers agree |
-| Trial 2 turn 2 | Wrong width, glyph, and padding geometry | FAIL: E03, E05, E06, and E09 reject | Replay the saved source | E01/E02/E04 preserve earned credit |
-| Trial 3 turn 1 | No edit; pristine task retained wrong public API | FAIL: E01–E06 and E09 reject | Replay reconstructed authenticated pristine tree | Source sample is explicitly labelled `turn-1-no-edit` |
-| Trial 3 turn 2 | Inverted outer spacing | FAIL: E05, E06, and E09 reject | Replay the saved source | Geometry kernels 6A/6C/6F fail |
-| Trial 4 turn 1 | Unused variable under `-Werror` and wrong geometry | FAIL: E01–E06 and E09 reject | Replay the saved source | Warning and semantic signals are both visible |
-| Trial 4 turn 2 | Wrong width, duplicate rows, and glyph geometry | FAIL: E03, E05, E06, and E09 reject | Replay the saved source | No semantic survivor |
-| Gap classification | Current-verifier coverage | PASS: `agreement_fail=8`; misses/restrictions `0/0` | Run `run_failure_gap_audit.py` | Receipt SHA-256 `a7bf272c75a347aab4d1128c7bf363f6be3ed52392003eb597d427155acba0a2` |
+| --- | --- | --- | --- | --- |
+| Canonical source | Freeze the task and independent solution basis | PASS: Aider Polyglot commit `7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f`; nine protected hashes pinned | Compare the local task assets with the pinned commit and `_contract.py` | [Pinned Aider Diamond source](https://github.com/Aider-AI/polyglot-benchmark/tree/7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f/cpp/exercises/practice/diamond); `verifiers/_contract.py` |
+| Iter-19 selection | Choose the weakest measured topic without assumption | VERIFIED: four trials, 0/4 pass@1 and 0/4 by turn two | Re-read the four iter-19 run receipts | Keep Diamond first; Crypto Square is the next measured weak task |
+| Observed failures | Real checkpoint failure coverage | PASS: 4/4 final candidates rejected; all failed C04-C06 and 3/4 also failed C03 | Replay the archived final `diamond.h`/`diamond.cpp` pairs in strict mode | Dominant pattern is compile-clean but incorrect geometry |
+| Valid controls | Guard against reference-shape overfitting | PASS: 5/5 implementations and all 16 kernels per implementation | Run canonical, three metamorphic implementations, and the legal no-`#pragma once` header | Preserve behavior-based include idempotence |
+| Fault campaign | Exercise observed and contract-level defects | PASS: 31/31 rejected, 0 `INVALID` fault outcomes | Run 13 prior mutants, four iter-19 failures, and 14 new targeted faults | Campaign summary SHA-256 `a6d46737…c686` |
+| Original comparison | Check retained coverage fairly | Original P05-P06 rejected 28/31; P03-P04 rejected the three survivors; combined P03-P06 coverage is 31/31 | Run P05-P06 on all faults, then P03-P04 on the three survivors and five positives | This is a source-policy union, not a rerun of bundle/container Policies 7-10 |
+| Evaluator boundaries | Separate bad candidates from bad evidence | PASS: altered protected asset and missing compiler both returned aggregate `INVALID`; canonical reference passed 16/16 | Repeat the three boundary runs with new output directories | `INVALID` always disables reward |
+| Reward boundary | Prevent narrow official examples from accepting incomplete solutions | Default `strict` requires C01-C06; `official` uses C06 only for compatibility analysis | Inspect `acceptance_mode`, `reward_ready`, and per-policy statuses in the aggregate receipt | Shadow strict rewards on unseen outputs before production weighting |
 
-## Step 2: Protect valid implementations and keep policies focused
+## Creation method
 
-Three positive implementations were exercised: the canonical reference, an independent formula implementation, and a valid header-only implementation. Each passed all 31 kernels in the static replay layer, for 93/93 positive kernel decisions, showing that implementation shape, helper layout, and source-file placement are not over-restricted.
+1. Select Diamond from the four iter-19 receipts using measured pass rate.
+2. Pin the official task and reference solution from the Aider Polyglot benchmark commit above.
+3. Recover the four exact final checkpoint candidates and group their failures by build, API, dimensions/state, geometry, and terminal behavior.
+4. Extend the prior 13 semantic mutants with 14 targeted faults and five independent positive controls.
+5. Compare the final policies with the original source-policy boundary, then consolidate overlapping checks into six policies.
+6. Authenticate protected assets, preserve `FAIL` versus `INVALID`, and require cross-policy candidate-source digest consistency.
 
-Structure validation pairs all ten nonempty policies with ten AST-valid verifiers and counts 34 candidate-source kernels plus ten authenticated bundle kernels. E07 and E08 were not fabricated for source-only candidates because they require real feedback and Aider integrity bundles; E10 retains its earlier pinned Clang validation and is not falsely represented as a GCC replay result.
+Each consolidated contract and its implementation rationale is in [`Verifier implementation policy/`](Verifier%20implementation%20policy/).
 
-| Component or category | Role or failure pattern | Evidence or current status | How to verify | Files, controls, or next action |
-|---|---|---|---|---|
-| Canonical reference | Perfectly formed positive control | PASS: E01–E06 and E09, 31/31 | Run `reference_positive` | Pinned `.meta/example.h/.cpp` source |
-| Formula implementation | Alternate valid algorithm | PASS: 31/31 | Run `formula_positive` | Uses independent row-index computation |
-| Header-only implementation | Alternate valid source layout | PASS: 31/31 | Run `header_only_positive` | Confirms no `.cpp`-shape restriction |
-| Positive acceptance | Valid diversity boundary | PASS: 3 implementations × 31 kernels = 93/93 | Compare policy vectors in the control receipt | No observed false restriction |
-| E07 feedback layer | Two-turn evidence | Not applicable to source-only replay | Supply authenticated generated/delivered feedback hashes | Required only when such a bundle exists |
-| E08 harness layer | Response/tree/log integrity | Not applicable to source-only replay | Supply authenticated Aider bundle | Never infer bundle success from source alone |
-| E10 portability layer | Host and offline Clang | Covered by prior pinned package campaign | Run host and pinned-container Clang controls | Clang `18.1.3`; three source kernels |
-| Package structure | Pairing, IDs, syntax, inventory | PASS: 10/10 pairs; 34 source and 44 complete kernels | Run `run_structure_validation.py` | Receipt SHA-256 `6f0047ceb3aa23e3b0ab65cb22ec6cd581a3513c7af0deca823e2849c69353f5` |
-| Protected instructions | Exact source-evaluation contract | SHA-256 `ff20bbc2d91cf1ffb8b35ffbe4715867a8e0fdec29a83bf8d9ef8a18da2d9d68` | Rehash `validation/fixed/instructions.md` | Prevents cross-task replay |
+## Validation summary
 
-## Step 3: Reject defects and distinguish evaluator invalidity
+| Validation set | Final result | Original comparison |
+| --- | --- | --- |
+| Canonical reference | Passed 16/16 kernels | Passed relevant original source policies |
+| Valid alternatives | 5/5 implementations passed | 5/5 passed original P03-P06 controls |
+| Prior semantic mutants | 13/13 rejected | Covered by original semantic union |
+| Observed iter-19 failures | 4/4 rejected | 4/4 rejected by original P05-P06 |
+| New targeted faults | 14/14 rejected | Original P05-P06 missed three structural faults; P03-P04 rejected those three |
+| Complete fault set | 31/31 rejected; 0 invalid | Original P03-P06 union also 31/31 |
+| Protected-asset tamper | Aggregate `INVALID` | Not a candidate failure |
+| Missing compiler | Aggregate `INVALID` | Not a candidate failure |
 
-All eight authenticated failed candidates are rejected by the terminal semantic layer. A controlled filled-interior mutation separately passes E01–E04 but fails E05, E06, and E09, demonstrating the intended reward projection: valid build and API work receive partial credit, but a hollow-diamond violation cannot receive terminal success.
+One corpus label was corrected during validation: removing `#pragma once` from the declaration-only reference header remains legal and repeated-inclusion safe. It was moved from the fault set to the positive controls, and a real protected test-harness dependency replaced it. This prevents a false rejection from being counted as coverage.
 
-Tampering with the pinned official test and removing GCC both return `INVALID`, never model `-1`. Repeating the canonical reference reproduces all seven static policy decisions and every kernel vector, and every candidate reports unchanged source hashes. The verifier therefore separates candidate failure from evaluator failure and is deterministic for the tested boundary.
+## Evidence boundaries
 
-| Component or category | Role or failure pattern | Evidence or current status | How to verify | Files, controls, or next action |
-|---|---|---|---|---|
-| Eight real defects | Authenticated evaluation failures | KILLED: 8/8 by E05/E06; additional shaped failures vary by defect | Replay `validation/cases/` | No real failure survives the semantic gate |
-| Filled-interior mutant | Compile/API-correct semantic defect | E01–E04 PASS; E05/E06/E09 FAIL | Run `filled_interior_mutant` | Confirms granular reward without false success |
-| Tampered official test | Evaluator-integrity fault | `INVALID`: pinned official test asset mismatch | Run invalid control | Never convert to candidate `-1` |
-| Missing compiler | Infrastructure fault | `INVALID`: GCC unavailable | Run invalid control | Rerun after infrastructure recovery |
-| Source immutability | Verifier side-effect control | PASS for all candidate controls and replays | Compare receipt source hashes | No candidate source changed |
-| Repeatability | Independent reference replay | PASS: 7/7 policy decisions and all 31 kernel scores equal | Compare `reference_positive` and `reference_repeat` | Paths and runtime are excluded from decision comparison |
-| Control receipt | Positive, mutant, invalid, and repeat evidence | PASS: 3 positives, 1 semantic mutant, 2 invalid controls, 1 repeat | Rehash saved receipt | SHA-256 `a1b038ac72a48878c1bc21ae6d1c5ff4429020550dfa0de6be88b3427f5e2e95` |
+Directly verified facts are the pinned source identity, the four iter-19 outcomes, 5/5 positive acceptance, 31/31 fault rejection, original P03-P06 union coverage, canonical 16/16 kernel success, and both `INVALID` controls. The campaign, canonical, tampered-asset, and missing-compiler receipt digests are respectively `a6d46737…c686`, `ee980c28…00fd`, `755fea38…d9b7`, and `215ac841…0b82`.
 
-## Final conclusion
+The inference is that the consolidated strict boundary is a cleaner reward signal than official-only success because it detects intermediate-letter, exact-API, and protected-dependency faults. This validation does not prove an improvement in model training or generalization.
 
-The Diamond verifier package is `READY` for the pinned canonical task, and the real-output audit supports keeping the current ten policies rather than adding context. Live GRPO is `CONDITIONALLY READY` until the reward adapter proves that E01–E04/E09 are shaped evidence, E05 and E06 jointly gate semantic success, E07/E08 run only on authenticated bundles, E10 is scheduled in its pinned Clang environment, and all `INVALID` samples are discarded rather than scored against the model.
+Unverified boundaries are unseen or deliberately adversarial implementations, live reward-worker ingestion, reward-weight calibration, and non-GCC portability. The original comparison intentionally covers source Policies 3-6; conversation-bundle Policies 7-8 and portability/audit Policies 9-10 were not part of this per-candidate comparison.
+
+Policy failures overlap. Per-policy rejection totals must not be added, and the original 31/31 union is established by P05-P06 over all faults plus P03-P04 over their three survivors, not by treating policy outcomes as independent samples.
+
+## Conclusion
+
+The dominant iter-19 Diamond failure is compile-clean but incorrect geometry. The final package rejects all 31 sampled faults, accepts all five valid controls, preserves the original source-policy union coverage, and handles evaluator faults safely; the next concrete check is shadow execution on unseen checkpoint outputs before enabling production reward weights.

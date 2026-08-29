@@ -2,7 +2,7 @@
   "schema_version": 1,
   "curriculum": "multi-env-strange-global-v2",
   "dataset_kind": "aider-polyglot-cpp-shadow-grpo",
-  "expected_train_count": 67,
+  "expected_train_count": 73,
   "expected_topic_count": 17,
   "verifier_image": "glm47-strange-multi-env:gcc13.3-v2",
   "topics": [
@@ -24,8 +24,8 @@
       "slug": "clock",
       "package": "Clock Verifiers",
       "editable_files": ["clock.h", "clock.cpp"],
-      "live_policies": ["E01", "E02", "E03", "E04", "E05"],
-      "terminal_policies": ["E03"]
+      "live_policies": ["E01", "E02", "E03", "E04", "E05", "E06"],
+      "terminal_policies": ["E06"]
     },
     {
       "slug": "complex-numbers",
@@ -39,7 +39,7 @@
       "package": "Crypto_Square Verifiers",
       "editable_files": ["crypto_square.h", "crypto_square.cpp"],
       "live_policies": ["E01", "E02", "E03", "E04", "E05", "E06"],
-      "terminal_policies": ["E03"]
+      "terminal_policies": ["E06"]
     },
     {
       "slug": "diamond",
@@ -104,14 +104,10 @@
     },
     {
       "slug": "kindergarten-garden",
-      "package": "Global Cpp Verifiers",
+      "package": "Kindergarten_Garden Verifiers",
       "editable_files": ["kindergarten_garden.cpp", "kindergarten_garden.h"],
-      "live_policies": ["G01", "G02", "G03", "G04", "G05", "G07"],
-      "dataset_policies": ["G01"],
-      "terminal_policies": ["G02", "G03", "G04", "G05", "G07"],
-      "runner_kind": "global",
-      "global_manifest": "multi_env_global_manifests/kindergarten-garden.json",
-      "global_manifest_sha256": "9cb7d17cb01c824d0315b0118c4e4f245fbced39282cd2b532db3a3e5f850584"
+      "live_policies": ["E01", "E02", "E03", "E04", "E05", "E06"],
+      "terminal_policies": ["E06"]
     },
     {
       "slug": "linked-list",

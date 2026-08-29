@@ -8,7 +8,7 @@ from Reward_GRPO import multi_env_grpo
 from Reward_GRPO import multi_env_verifier_runner
 
 
-def test_config_has_seventeen_topics_and_sixty_seven_environments() -> None:
+def test_config_has_seventeen_topics_and_seventy_three_environments() -> None:
     config = multi_env_grpo.load_config()
     assert len(config["topics"]) == 17
     assert (
@@ -16,13 +16,12 @@ def test_config_has_seventeen_topics_and_sixty_seven_environments() -> None:
             len(topic.get("dataset_policies", topic["live_policies"]))
             for topic in config["topics"]
         )
-        == 67
+        == 73
     )
     assert all(set(topic["terminal_policies"]) <= set(topic["live_policies"]) for topic in config["topics"])
     global_topics = [topic for topic in config["topics"] if topic.get("runner_kind") == "global"]
     assert {topic["slug"] for topic in global_topics} == {
         "binary-search-tree",
-        "kindergarten-garden",
         "linked-list",
         "meetup",
         "zebra-puzzle",
@@ -49,7 +48,7 @@ def test_dataset_keeps_policy_metadata_out_of_model_prompt(tmp_path: Path) -> No
     )
     paths = multi_env_grpo.build_data(args)
     rows = [json.loads(line) for line in paths["grpo_train"].read_text().splitlines()]
-    assert len(rows) == 67
+    assert len(rows) == 73
     prompts: dict[str, set[str]] = {}
     for row in rows:
         tags = row["metadata"]["tags"]
@@ -59,7 +58,7 @@ def test_dataset_keeps_policy_metadata_out_of_model_prompt(tmp_path: Path) -> No
     assert set(prompts) == {topic["slug"] for topic in multi_env_grpo.load_config()["topics"]}
     assert all(len(values) == 1 for values in prompts.values())
     manifest = json.loads(paths["manifest"].read_text())
-    assert manifest["counts"] == {"available_shadow": 67, "monitor": 17, "train": 67, "validation": 0}
+    assert manifest["counts"] == {"available_shadow": 73, "monitor": 17, "train": 73, "validation": 0}
     assert manifest["split_contract"]["source_reference_answers_packaged"] is False
 
 
@@ -134,7 +133,7 @@ def test_launch_is_pinned_to_phone_iter14_without_training_control_drift() -> No
     assert "phone-number-kernel12-grpo20-spot-20260822-102653" in yaml
     assert "iter_0000014/adapter" in yaml
     assert "62fa190ad26e30fc1b5dd9543936ef549a49dd8cfa8220e4af726a1d499e575a" in yaml
-    assert "MILES_EXPECTED_TRAIN_COUNT: \"67\"" in yaml
+    assert "MILES_EXPECTED_TRAIN_COUNT: \"73\"" in yaml
     assert "MILES_NUM_ROLLOUT: \"30\"" in yaml
     assert "iter_0000029/adapter" in yaml
     assert "MILES_N_SAMPLES_PER_PROMPT: \"32\"" in yaml

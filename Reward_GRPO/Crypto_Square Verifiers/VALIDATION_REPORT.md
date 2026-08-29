@@ -1,56 +1,60 @@
-# Crypto Square Verifier Validation Report
+# Crypto Square verifier final validation report
 
-| Report field | Value |
-|---|---|
-| Topic | `crypto-square` |
-| Verifier commit | Uncommitted scoped worktree on `56edd9767fc8426776fe3f5379c5815a18383e59` |
-| Policies | 6 (`CS-E01`–`CS-E06`) |
-| Kernels | 18 (3 per policy) |
-| Validation date | 2026-08-23 |
-| GRPO readiness | READY |
+The final Crypto Square package contains six independently executable policies and one aggregate runner. C01-C05 cover build, dependency integrity, exact API integration, normalization, dimensions, segments, full cipher behavior, repeatability, and runtime safety; C06 authenticates the protected task assets and runs the complete official suite.
 
-## Step 1: Structure and frozen-contract validation
+Crypto Square was selected after Diamond because the four midband-rl-v2 iter-19 evaluations recorded 1/4 pass@1 and 1/4 success by turn two, the next-weakest measured task. The final package rejects every tested fault, accepts every tested valid implementation, and defaults to the complete strict contract while retaining official-only mode for compatibility analysis.
 
-All six verifier wrappers were parsed with Python AST, checked for exactly one source comment, matched one-to-one with policy documents numbered 01–06, and traced through the shared Strange execution core. The shared core uses subprocess argument lists, requires a new or empty external output directory, authenticates protected and candidate bytes with SHA-256, checks source immutability, and emits `verification_receipt.json`.
+| Component | Verified result | Boundary |
+| --- | --- | --- |
+| Canonical source | Aider Polyglot commit `7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f`; nine protected hashes pinned | [Pinned Crypto Square source](https://github.com/Aider-AI/polyglot-benchmark/tree/7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f/cpp/exercises/practice/crypto-square) |
+| Iter-19 outputs | Trial 4 passed; trials 1-3 failed | Exact final `.h`/`.cpp` pairs were replayed from all four archived evaluations |
+| Observed failures | 3/3 rejected | Trials 1 and 3 fail build/API boundaries; trial 2 passes C01-C03 and fails segments, full oracle, and official behavior |
+| Valid controls | 4/4 passed all 16 kernels | Canonical reference, iter-19 trial 4, private-field rename, and reserve-only rewrite |
+| Fault campaign | 34/34 rejected; zero `INVALID` fault outcomes | Three observed failures plus 31 targeted contract faults |
+| Original comparison | Original CS-E01-E04 union rejected 28/34 | The final set closes six measured gaps while preserving all original rejections |
+| Evaluator boundaries | Tampered protected asset and missing compiler both returned aggregate `INVALID` | Evaluator faults never become candidate failures or rewards |
+| Reward boundary | Default `strict` requires C01-C06; `official` uses C06 only | Cross-policy candidate-source digest consistency is mandatory |
 
-The frozen candidate boundary is only `crypto_square.h` and `crypto_square.cpp`; the official test SHA-256 is `3770199d92bda7e4551742ac2d5a30a1970318f18f92f29088f9704a6e67a676`. E03 maps the complete eight-assertion official suite and is the sole terminal policy, while E01, E02, E04, E05, and E06 are per-sample diagnostics. This upgrade changed the task-specific reward projection and validation files only; it did not change infrastructure, checkpoints, training hyperparameters, launch resources, or model-facing instructions.
+## Creation method
 
-| Check | Expected condition | Result | Evidence |
-|---|---|---|---|
-| Package structure | 6 policies, 6 matching AST-valid verifiers, one comment each | PASS | Policy/verifier numbers `1–6`; wrapper SHA-256 values recorded in control receipts |
-| Frozen assets | Candidate files isolated; official assets immutable | PASS | Official test SHA-256 `3770199…e676`; tampering returned INVALID for 6/6 policies |
-| Contract-to-kernel trace | Public API, normalization, sizing, segmentation, layout, safety, and all official assertions mapped | PASS | E01 API; E02/E04 properties; E03 8/8 official assertions; E05/E06 diagnostics |
-| Context and execution boundary | No verifier evidence enters prompts; no infrastructure/training mutation | PASS | Audit corpus is reachable only from `validation/`; model instructions contain no policy IDs |
+1. Select Crypto Square from the four iter-19 receipts using measured pass rate.
+2. Pin the official task and independent reference solution from the Aider Polyglot commit above.
+3. Recover the four exact final checkpoint candidates and diagnose their build, API, normalization, segmentation, layout, and terminal behavior.
+4. Build 31 targeted faults around the observed failures and uncovered contract boundaries, plus four behaviorally valid controls.
+5. Compare the final policies with all four original Crypto Square policies on the same 38 candidates.
+6. Consolidate overlapping checks into six policies, authenticate protected assets, preserve `FAIL` versus `INVALID`, and require source-digest consistency.
 
-## Step 2: Known-good and metamorphic validation
+Each consolidated contract and its implementation rationale is in [`Verifier implementation policy/`](Verifier%20implementation%20policy/).
 
-The canonical correct candidate and an alternate-valid implementation with only private field names changed were each executed twice through all six policies in the pinned GCC 13.3.0, no-network, read-only container. The unchanged 12-kernel live verifier from commit `133713036d844268086899342f300c987649ee72` was also replayed against 49 preserved outputs selected from all 2,048 outputs of `crypto-square-kernel12-grpo20-rerun-20260821T173527Z`.
+## Validation summary
 
-Both correct implementations returned `[+1,+1,+1]` for every policy on both repetitions. The real-output audit produced 20 agreement-passes, 24 agreement-fails, zero current-pass/official-fail misses, and five current-fail/official-pass restrictions; E05 rejected all five and E06 rejected two, so neither can be a terminal gate. An API-correct `"b"` adversary passed every diagnostic policy but failed E03, confirming that the authenticated official scorer is necessary and is present.
+| Validation set | Final result | Original comparison |
+| --- | --- | --- |
+| Canonical reference | Passed 16/16 kernels | Passed 12/12 original kernels |
+| Valid implementations | 4/4 passed | 4/4 passed all original policies |
+| Observed iter-19 failures | 3/3 rejected | 3/3 rejected |
+| New targeted faults | 31/31 rejected | Original union rejected 25/31 |
+| Complete fault set | 34/34 rejected; 0 invalid | Original CS-E01-E04 union rejected 28/34 |
+| Protected-asset tamper | Aggregate `INVALID` | Not a candidate failure |
+| Missing compiler | Aggregate `INVALID` | Not a candidate failure |
 
-| Control | Scope | Result | Evidence |
-|---|---|---|---|
-| Canonical reference, repeated | 6 policies × 3 kernels × 2 runs | 36/36 PASS | Control receipt SHA-256 `d3ec801041d971a8ca4074a0c9c45dcc8f7d2dc64191822dd562a4e1ada9e871` |
-| Private-field rename, repeated | Alternate-valid implementation, same 36 decisions | 36/36 PASS | Identical statuses and kernel vectors across repeats |
-| Preserved real-output replay | 49 selected candidates from 2,048 outputs | 20 agreement-pass; 24 agreement-fail; 5 restrictions; 0 misses | Replay receipt SHA-256 `0025adc2512ed6735f5f7adc849d7d1aaf001308b1e8ad8d96116272581e8f87` |
-| API-correct semantic adversary | Incorrect output only for official case `"b"` | E03 FAIL; E01/E02/E04/E05/E06 PASS | Authoritative scorer caught the diagnostic-suite survivor |
+The six faults accepted by every original policy but rejected by the final strict boundary were:
 
-## Step 3: Mutation, INVALID, and repeatability validation
+- hidden reference include and protected test-harness dependency — rejected by C01;
+- length-255 out-of-bounds behavior and a wrong result limited to length 17 — rejected by C05;
+- missing include guard — rejected by C02;
+- an invalid empty plaintext segment — rejected by C04 and C05.
 
-Controlled candidates covered strict API return type, punctuation normalization, an official-only branch, unspaced layout, empty-input crash, and plaintext passthrough. Evaluator-fault controls removed the compiler or changed the protected official test; every policy ran in a separate output tree, and candidate source digests were compared before and after every execution.
+One positive-control generator was corrected during validation: its initial global private-field rename also changed the required `plain_text_segments` method name. The corrected token-scoped rename preserves the public API and passes all final and original policies, so the invalid fixture is not counted as verifier coverage.
 
-All five mutants proven faulty by the authoritative suite were killed by E03, the API-return mutation remained an explicitly strict diagnostic because the official suite accepts it, and both evaluator faults returned INVALID for all six policies. Positive and alternate-valid decisions repeated exactly, and source bytes remained unchanged in all 12 controls and all 49 replay cases. Failures overlap across dependent kernels and therefore are not counted as independent model errors.
+## Evidence boundaries
 
-| Policy | Controlled fault or invalid control | Expected | Observed |
-|---:|---|---|---|
-| 1 | API return-type mutation | Strict diagnostic `-1`; official may pass | `[+1,-1,-1]`; E03 PASS |
-| 2 and 4 | Normalization/layout mutations | Localized `-1` without terminal authority | Both rejected the relevant mutants; official E03 remained authoritative |
-| 3 | Official-only `"b"` mutation and five semantic mutants | `-1` for behavior; full official coverage | `[+1,+1,-1]`; 5/5 authoritative-suite-failing mutants killed |
-| 5 | Empty-input crash | 5A/5C `-1`, unrelated 5B preserved | `[-1,+1,-1]` |
-| 6 | Unspaced layout | Compact pass; geometry/padding fail | `[+1,-1,-1]` |
-| 1–6 | Missing compiler and protected-test tampering | INVALID, never candidate `-1` | 12/12 policy-control combinations INVALID |
-| Mutation adequacy | Five non-equivalent, official-suite-failing semantic mutants | Required authoritative rejection | 5/5 killed; no surviving terminal mutant |
+Directly verified facts are the pinned source identity, four iter-19 outcomes, 4/4 positive acceptance, 34/34 fault rejection, 28/34 original-policy union coverage, canonical 16/16 kernel success, and both `INVALID` controls. The campaign, canonical, tampered-asset, and missing-compiler receipt digests are respectively `000824dc…a3cf`, `008be643…196e`, `4645957d…a405`, and `496c34ea…0368`.
 
-## Final conclusion
+The inference is that the consolidated strict boundary is a stronger reward signal than official-only success because it detects dependency, include-idempotence, empty-boundary, safety, and broader-domain faults missed by all original policies. This validation does not prove an improvement in model training or generalization.
 
-The package is READY for task-specific GRPO reward consumption after a source commit pins this worktree: E03 is the sole default terminal truth, official passes receive full credit, and E01/E02/E04/E05/E06 provide non-terminal per-sample shaping only while official behavior fails. The validation is reliable because it combines a replay of preserved model outputs, correct and alternate-valid controls, mutation adequacy, evaluator-fault INVALID controls, repeatability, source immutability, and a passing local reward preflight; it does not claim a distributed reward-worker run, so the next check is a short reward-worker canary before a full GPU job. No trajectory kernel is present, and no validation evidence or policy text is model-facing. The workflow used `strange` to build, `strange-validate-verifiers` to validate, and `strange-build-validation-reports` to record the decision.
+Unverified boundaries are unseen adversarial implementations, live reward-worker ingestion, reward-weight calibration, and non-GCC portability. Policy failures overlap, so per-policy rejection totals must not be added as independent faults.
+
+## Conclusion
+
+The dominant successful-build iter-19 defect is incorrect row segmentation and transposed layout. The final package rejects all 34 sampled faults, accepts all four valid controls, adds six concrete rejections beyond the original policy union, and handles evaluator faults safely. The next production-facing check is shadow execution on unseen checkpoint outputs before enabling reward weights.
